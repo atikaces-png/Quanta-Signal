@@ -1,0 +1,183 @@
+{
+  "entities": {
+    "PaperAccount": {
+      "title": "PaperAccount",
+      "description": "User paper trading account balance, capital, and risk circuit-breaker settings.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string", "description": "Firebase Auth UID of the account owner." },
+        "cashBalance": { "type": "number", "description": "Available cash balance in USD." },
+        "initialCapital": { "type": "number", "description": "Starting virtual equity in USD." },
+        "realizedPnl": { "type": "number", "description": "Cumulative realized profit/loss in USD." },
+        "maxDailyDrawdownPct": { "type": "number", "description": "Max daily drawdown percentage threshold." },
+        "defaultRiskPerTradePct": { "type": "number", "description": "Default risk allocation percentage per trade." },
+        "killSwitchEnabled": { "type": "boolean", "description": "Emergency circuit breaker blocking new orders." },
+        "createdAt": { "type": "string", "format": "date-time", "description": "Server creation timestamp via FieldValue.serverTimestamp()." },
+        "updatedAt": { "type": "string", "format": "date-time", "description": "Server update timestamp via FieldValue.serverTimestamp()." }
+      },
+      "required": ["userId", "cashBalance", "initialCapital", "realizedPnl", "maxDailyDrawdownPct", "defaultRiskPerTradePct", "killSwitchEnabled", "createdAt", "updatedAt"]
+    },
+    "Position": {
+      "title": "Position",
+      "description": "Open or closed simulated multi-asset trading position.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "assetClass": { "type": "string", "enum": ["CRYPTO", "FOREX", "STOCKS"] },
+        "side": { "type": "string", "enum": ["LONG", "SHORT"] },
+        "quantity": { "type": "number" },
+        "entryPrice": { "type": "number" },
+        "leverage": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "strategyName": { "type": "string" },
+        "status": { "type": "string", "enum": ["OPEN", "CLOSED"] },
+        "exitPrice": { "type": "number" },
+        "realizedPnl": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "assetClass", "side", "quantity", "entryPrice", "leverage", "strategyName", "status", "createdAt", "updatedAt"]
+    },
+    "TradeOrder": {
+      "title": "TradeOrder",
+      "description": "Simulated market, limit, or stop order ticket.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "assetClass": { "type": "string", "enum": ["CRYPTO", "FOREX", "STOCKS"] },
+        "side": { "type": "string", "enum": ["BUY", "SELL"] },
+        "orderType": { "type": "string", "enum": ["MARKET", "LIMIT", "STOP"] },
+        "quantity": { "type": "number" },
+        "limitPrice": { "type": "number" },
+        "fillPrice": { "type": "number" },
+        "leverage": { "type": "number" },
+        "status": { "type": "string", "enum": ["PENDING", "FILLED", "CANCELLED"] },
+        "source": { "type": "string", "enum": ["MANUAL", "AI_AGENT", "BOT"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "assetClass", "side", "orderType", "quantity", "leverage", "status", "source", "createdAt", "updatedAt"]
+    },
+    "BotStrategy": {
+      "title": "BotStrategy",
+      "description": "Algorithmic trading bot strategy configuration for Nautilus, Freqtrade, Jesse, Qlib, or Backtesting.py.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "name": { "type": "string" },
+        "engine": { "type": "string", "enum": ["NAUTILUS", "FREQTRADE", "JESSE", "QLIB", "BACKTESTING_PY"] },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "fastPeriod": { "type": "integer" },
+        "slowPeriod": { "type": "integer" },
+        "rsiBuyThreshold": { "type": "number" },
+        "rsiSellThreshold": { "type": "number" },
+        "stopLossPct": { "type": "number" },
+        "takeProfitPct": { "type": "number" },
+        "riskPerTradePct": { "type": "number" },
+        "active": { "type": "boolean" },
+        "lastSharpe": { "type": "number" },
+        "lastReturnPct": { "type": "number" },
+        "lastWinRatePct": { "type": "number" },
+        "notes": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "name", "engine", "symbol", "timeframe", "fastPeriod", "slowPeriod", "rsiBuyThreshold", "rsiSellThreshold", "stopLossPct", "takeProfitPct", "riskPerTradePct", "active", "createdAt", "updatedAt"]
+    },
+    "BacktestResult": {
+      "title": "BacktestResult",
+      "description": "Quantitative backtest performance summary and equity curve.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "strategyName": { "type": "string" },
+        "engine": { "type": "string", "enum": ["NAUTILUS", "FREQTRADE", "JESSE", "QLIB", "BACKTESTING_PY"] },
+        "symbol": { "type": "string" },
+        "timeframe": { "type": "string" },
+        "totalReturnPct": { "type": "number" },
+        "sharpeRatio": { "type": "number" },
+        "sortinoRatio": { "type": "number" },
+        "maxDrawdownPct": { "type": "number" },
+        "winRatePct": { "type": "number" },
+        "profitFactor": { "type": "number" },
+        "totalTrades": { "type": "integer" },
+        "equityCurveSummary": { "type": "array" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "strategyName", "engine", "symbol", "timeframe", "totalReturnPct", "sharpeRatio", "sortinoRatio", "maxDrawdownPct", "winRatePct", "profitFactor", "totalTrades", "equityCurveSummary", "createdAt", "updatedAt"]
+    },
+    "SignalScanRecord": {
+      "title": "SignalScanRecord",
+      "description": "Multi-engine 1m/5m/10m/15m signal scan result with historical backtest calibration and 11-repo engine votes.",
+      "type": "object",
+      "properties": {
+        "userId": { "type": "string" },
+        "symbol": { "type": "string" },
+        "assetClass": { "type": "string", "enum": ["CRYPTO", "FOREX", "STOCKS"] },
+        "timeframe": { "type": "string", "enum": ["1m", "5m", "10m", "15m"] },
+        "signal": { "type": "string", "enum": ["BUY", "SELL", "NEUTRAL"] },
+        "confidencePct": { "type": "integer" },
+        "confluenceCount": { "type": "integer" },
+        "backtestAccuracyPct": { "type": "number" },
+        "totalSignalsTested": { "type": "integer" },
+        "winningSignals": { "type": "integer" },
+        "entryPrice": { "type": "number" },
+        "stopLoss": { "type": "number" },
+        "takeProfit": { "type": "number" },
+        "sharpeRatio": { "type": "number" },
+        "profitFactor": { "type": "number" },
+        "nautilusVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "freqtradeVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "jesseVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "qlibVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "backtestingPyVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "dayTraderVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "tradingAgentsVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "aiTraderVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "tradingBotVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "xTechnicalVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "mlForexVote": { "type": "string", "enum": ["BUY", "SELL", "HOLD"] },
+        "mlForecastUpPct": { "type": "number" },
+        "timeMachineWinProbPct": { "type": "number" },
+        "newsImpactLevel": { "type": "string", "enum": ["HIGH", "MEDIUM", "LOW", "CALM"] },
+        "newsHeadline": { "type": "string" },
+        "equityCurveSummary": { "type": "array" },
+        "qualified90Pct": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["userId", "symbol", "assetClass", "timeframe", "signal", "confidencePct", "confluenceCount", "backtestAccuracyPct", "totalSignalsTested", "winningSignals", "entryPrice", "stopLoss", "takeProfit", "sharpeRatio", "profitFactor", "nautilusVote", "freqtradeVote", "jesseVote", "qlibVote", "backtestingPyVote", "dayTraderVote", "tradingAgentsVote", "aiTraderVote", "tradingBotVote", "xTechnicalVote", "mlForexVote", "mlForecastUpPct", "timeMachineWinProbPct", "newsImpactLevel", "newsHeadline", "equityCurveSummary", "qualified90Pct", "createdAt", "updatedAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/accounts/{accountId}": {
+      "schema": { "$ref": "#/entities/PaperAccount" },
+      "description": "Per-user paper trading account balance and risk circuit-breaker configuration."
+    },
+    "/users/{userId}/positions/{positionId}": {
+      "schema": { "$ref": "#/entities/Position" },
+      "description": "Per-user open and closed paper trading positions."
+    },
+    "/users/{userId}/orders/{orderId}": {
+      "schema": { "$ref": "#/entities/TradeOrder" },
+      "description": "Per-user paper trading order tickets."
+    },
+    "/users/{userId}/strategies/{strategyId}": {
+      "schema": { "$ref": "#/entities/BotStrategy" },
+      "description": "Per-user algorithmic trading bot strategy definitions."
+    },
+    "/users/{userId}/backtests/{backtestId}": {
+      "schema": { "$ref": "#/entities/BacktestResult" },
+      "description": "Per-user saved algorithmic backtest metrics and equity curve summaries."
+    },
+    "/users/{userId}/signal_scans/{scanId}": {
+      "schema": { "$ref": "#/entities/SignalScanRecord" },
+      "description": "Per-user persisted multi-pair 1m/5m/10m/15m scanner results and accuracy backtests."
+    }
+  }
+}

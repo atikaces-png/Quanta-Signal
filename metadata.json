@@ -1,0 +1,6 @@
+{
+  "name": "QuantSignal",
+  "description": "Multi-asset forex, crypto, and stock trading simulator with real-time market charts, institutional algorithmic backtesting, multi-agent AI trading bots, quantitative portfolio optimization, and live risk analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
