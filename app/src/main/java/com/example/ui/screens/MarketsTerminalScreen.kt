@@ -5,6 +5,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -121,13 +122,17 @@ fun MarketsTerminalScreen(
         priceDecimals = selectedSpec.priceDecimals
     )
 
-    LazyColumn(
-        modifier = Modifier
-            .fillMaxSize()
-            .widthIn(max = 840.dp),
-        contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+    Box(
+        modifier = Modifier.fillMaxSize(),
+        contentAlignment = Alignment.TopCenter
     ) {
+        LazyColumn(
+            modifier = Modifier
+                .fillMaxSize()
+                .widthIn(max = 920.dp),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         // 1. Clean Top Portfolio & Live Feed Bar
         item {
             Surface(
@@ -344,7 +349,7 @@ fun MarketsTerminalScreen(
             }
         }
 
-        // 4. Candlestick Chart with BUY/SELL Markers
+        // 4. Candlestick Chart with BUY/SELL Markers, Move Back/Forward & Zoom
         item {
             InteractiveCandlestickChart(
                 candles = uiState.candles,
@@ -354,7 +359,8 @@ fun MarketsTerminalScreen(
                 showBollinger = uiState.showBollingerOverlay,
                 showVolume = uiState.showVolumeOverlay,
                 isLoading = uiState.isChartLoading,
-                signalMarkers = uiState.signalMarkers
+                signalMarkers = uiState.signalMarkers,
+                instrumentKey = "${uiState.selectedSymbol}_${uiState.selectedTimeframe.name}"
             )
         }
 
@@ -594,6 +600,7 @@ fun MarketsTerminalScreen(
                     }
                 }
             }
+        }
         }
     }
 

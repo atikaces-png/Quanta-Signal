@@ -236,7 +236,7 @@ class MarketDataRepository(
         // 1. Try Binance klines
         spec.binanceSymbol?.let { sym ->
             try {
-                val limit = if (timeframe == Timeframe.M10) 200 else 100
+                val limit = if (timeframe == Timeframe.M10) 320 else 160
                 val url = "https://api.binance.com/api/v3/klines?symbol=$sym&interval=${timeframe.binanceInterval}&limit=$limit"
                 val req = Request.Builder().url(url).build()
                 client.newCall(req).execute().use { resp ->
@@ -289,7 +289,7 @@ class MarketDataRepository(
                 client.newCall(req).execute().use { resp ->
                     if (resp.isSuccessful) {
                         val arr = JSONArray(resp.body?.string().orEmpty())
-                        val limit = min(arr.length(), if (timeframe == Timeframe.M10) 200 else 100)
+                        val limit = min(arr.length(), if (timeframe == Timeframe.M10) 320 else 160)
                         val rawCandles = ArrayList<Candle>(limit)
                         for (i in (limit - 1) downTo 0) {
                             val row = arr.getJSONArray(i)
@@ -589,7 +589,7 @@ class MarketDataRepository(
             AssetClass.STOCKS -> 0.0045
         }
         val now = System.currentTimeMillis()
-        val count = 90
+        val count = 160
         val list = ArrayList<Candle>(count)
         var price = basePrice * 0.975
         val seedOffset = abs(spec.symbol.hashCode() % 100) / 10.0
