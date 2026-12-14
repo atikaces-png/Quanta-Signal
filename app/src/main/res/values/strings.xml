@@ -1,3 +1,10 @@
 <resources>
     <string name="app_name">QuantSignal</string>
+    <string name="about_section_title">About</string>
+    <string name="build_version_format">App Build Version %1$s</string>
+    <string name="app_developer_text">App Developer: MD Atikul Islam</string>
+    <string name="github_button_label">GitHub</string>
+    <string name="github_repo_url">https://github.com/atikaces-png/Quanta-Signal</string>
+    <string name="developer_profile_cd">Profile picture of MD Atikul Islam</string>
+    <string name="about_app_cd">About QuantSignal</string>
 </resources>

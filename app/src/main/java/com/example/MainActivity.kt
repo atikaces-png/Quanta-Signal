@@ -27,6 +27,7 @@ import androidx.compose.material.icons.filled.TrackChanges
 import androidx.compose.material.icons.outlined.AccountBalanceWallet
 import androidx.compose.material.icons.outlined.AutoAwesome
 import androidx.compose.material.icons.outlined.CandlestickChart
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.outlined.TrackChanges
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -46,13 +47,16 @@ import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.credentials.CredentialManager
@@ -74,6 +78,7 @@ import com.example.firebase.configureAppCheck
 import com.example.ui.TradingViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
+import com.example.ui.components.AboutAppDialog
 import com.example.ui.screens.AiAndBotsScreen
 import com.example.ui.screens.MarketsTerminalScreen
 import com.example.ui.screens.RiskPortfolioScreen
@@ -186,6 +191,8 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val latestScanBatch by viewModel.latestScanBatch.collectAsStateWithLifecycle()
 
+    var showAboutDialog by remember { mutableStateOf(false) }
+
     val navController = rememberNavController()
     val backStackEntry by navController.currentBackStackEntryAsState()
     val currentRoute = backStackEntry?.destination?.route ?: TerminalTab.TERMINAL.route
@@ -240,14 +247,26 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                         Surface(
                             color = ObsidianCard,
                             shape = RoundedCornerShape(10.dp),
-                            border = BorderStroke(1.dp, ObsidianBorder),
-                            modifier = Modifier.padding(end = 12.dp)
+                            border = BorderStroke(1.dp, ObsidianBorder)
                         ) {
                             Text(
                                 text = "$openCount OPEN",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (openCount > 0) SignalEmerald else TextMuted,
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                            )
+                        }
+                        IconButton(
+                            onClick = { showAboutDialog = true },
+                            modifier = Modifier
+                                .padding(end = 4.dp)
+                                .size(48.dp)
+                                .testTag("top_about_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Outlined.Info,
+                                contentDescription = stringResource(R.string.about_app_cd),
+                                tint = TextMuted
                             )
                         }
                     }
@@ -447,5 +466,9 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                 }
             }
         }
+    }
+
+    if (showAboutDialog) {
+        AboutAppDialog(onDismiss = { showAboutDialog = false })
     }
 }

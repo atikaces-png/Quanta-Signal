@@ -1,7 +1,10 @@
 package com.example.ui.screens
 
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -18,12 +21,16 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
+import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.FilterChipDefaults
+import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
@@ -43,6 +50,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
@@ -53,6 +62,7 @@ import com.example.model.PaperAccount
 import com.example.model.PortfolioRiskMetrics
 import com.example.model.Position
 import com.example.model.TradeOrder
+import com.example.ui.components.AboutDeveloperCard
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianCard
@@ -78,6 +88,7 @@ fun RiskPortfolioScreen(
     onSignOut: () -> Unit
 ) {
     var showResetDialog by remember { mutableStateOf(false) }
+    var useConfidence99 by remember { mutableStateOf(false) }
     var maxDdSlider by remember(account.maxDailyDrawdownPct) { mutableDoubleStateOf(account.maxDailyDrawdownPct) }
     var riskTradeSlider by remember(account.defaultRiskPerTradePct) { mutableDoubleStateOf(account.defaultRiskPerTradePct) }
 
@@ -164,31 +175,216 @@ fun RiskPortfolioScreen(
                                 .height(6.dp)
                         )
                     }
-                }
-            }
-        }
 
-        // 2. Institutional Risk Telemetry (95% VaR, CVaR, Sharpe, Max DD)
-        item {
-            Surface(
-                color = ObsidianSurface,
-                shape = RoundedCornerShape(16.dp),
-                border = BorderStroke(1.dp, ObsidianBorder),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(
-                    modifier = Modifier.padding(16.dp),
-                    verticalArrangement = Arrangement.spacedBy(10.dp)
-                ) {
-                    Text("Live Risk Management Telemetry", style = MaterialTheme.typography.titleMedium)
+                    HorizontalDivider(color = ObsidianBorder.copy(alpha = 0.65f))
+
+                    // Quick Live Risk Summary Strip inside Portfolio Overview
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        RiskStatChip("95% DAILY VaR", "$${String.format(Locale.US, "%,.0f", riskMetrics.var95Usd)}", QuantGold, Modifier.weight(1f))
-                        RiskStatChip("95% CVaR", "$${String.format(Locale.US, "%,.0f", riskMetrics.cvar95Usd)}", BearishCrimson, Modifier.weight(1f))
-                        RiskStatChip("SHARPE", String.format(Locale.US, "%.2f", riskMetrics.portfolioSharpe), SignalEmerald, Modifier.weight(1f))
-                        RiskStatChip("MAX DD", "${String.format(Locale.US, "%.1f", riskMetrics.portfolioMaxDrawdownPct)}%", BearishCrimson, Modifier.weight(1f))
+                        val sharpeColor = when {
+                            riskMetrics.portfolioSharpe >= 1.5 -> SignalEmerald
+                            riskMetrics.portfolioSharpe >= 0.0 -> SignalCyan
+                            else -> BearishCrimson
+                        }
+                        RiskStatChip(
+                            label = "95% VaR (1D)",
+                            value = "-$${String.format(Locale.US, "%,.0f", riskMetrics.var95Usd)}",
+                            color = QuantGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RiskStatChip(
+                            label = "EXP. SHORTFALL",
+                            value = "-$${String.format(Locale.US, "%,.0f", riskMetrics.cvar95Usd)}",
+                            color = BearishCrimson,
+                            modifier = Modifier.weight(1f)
+                        )
+                        RiskStatChip(
+                            label = "SHARPE RATIO",
+                            value = String.format(Locale.US, "%.2f", riskMetrics.portfolioSharpe),
+                            color = sharpeColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        // 2. Advanced Live Risk Telemetry (Value at Risk, Expected Shortfall, Sharpe & Tail Risk Chart)
+        item {
+            val activeVarUsd = if (useConfidence99) riskMetrics.var99Usd else riskMetrics.var95Usd
+            val activeVarPct = if (useConfidence99) riskMetrics.var99Pct else riskMetrics.var95Pct
+            val activeEsUsd = if (useConfidence99) riskMetrics.expectedShortfall99Usd else riskMetrics.cvar95Usd
+            val activeEsPct = if (useConfidence99) riskMetrics.expectedShortfall99Pct else riskMetrics.expectedShortfall95Pct
+            val confLabel = if (useConfidence99) "99%" else "95%"
+            val sharpeTier = when {
+                riskMetrics.portfolioSharpe >= 2.0 -> "Institutional"
+                riskMetrics.portfolioSharpe >= 1.0 -> "Strong"
+                riskMetrics.portfolioSharpe >= 0.0 -> "Moderate"
+                else -> "Negative"
+            }
+            val sharpeColor = when {
+                riskMetrics.portfolioSharpe >= 1.5 -> SignalEmerald
+                riskMetrics.portfolioSharpe >= 0.0 -> SignalCyan
+                else -> BearishCrimson
+            }
+
+            Surface(
+                color = ObsidianSurface,
+                shape = RoundedCornerShape(18.dp),
+                border = BorderStroke(1.dp, ObsidianBorder),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .testTag("advanced_risk_metrics_card")
+            ) {
+                Column(
+                    modifier = Modifier.padding(16.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Analytics,
+                                contentDescription = null,
+                                tint = SignalCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                            Column {
+                                Text(
+                                    text = "Live Advanced Risk Analytics",
+                                    style = MaterialTheme.typography.titleMedium,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = riskMetrics.riskMethodologyNote,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
+                            }
+                        }
+
+                        Surface(
+                            color = SignalEmerald.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(8.dp)
+                        ) {
+                            Text(
+                                text = "LIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = SignalEmerald,
+                                fontWeight = FontWeight.Bold,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
+
+                    // Confidence Horizon Selector (95% vs 99%)
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Tail Confidence:",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextMuted
+                        )
+                        FilterChip(
+                            selected = !useConfidence99,
+                            onClick = { useConfidence99 = false },
+                            label = { Text("95% Confidence") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = SignalCyan.copy(alpha = 0.18f),
+                                selectedLabelColor = SignalCyan
+                            ),
+                            modifier = Modifier.testTag("risk_conf_95")
+                        )
+                        FilterChip(
+                            selected = useConfidence99,
+                            onClick = { useConfidence99 = true },
+                            label = { Text("99% Extreme") },
+                            colors = FilterChipDefaults.filterChipColors(
+                                selectedContainerColor = BearishCrimson.copy(alpha = 0.18f),
+                                selectedLabelColor = BearishCrimson
+                            ),
+                            modifier = Modifier.testTag("risk_conf_99")
+                        )
+                    }
+
+                    // Primary Advanced Risk Tiles: Value at Risk (VaR), Expected Shortfall (ES), Sharpe Ratio
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AdvancedRiskHeroTile(
+                            title = "VALUE AT RISK ($confLabel)",
+                            primaryValue = "-$${String.format(Locale.US, "%,.0f", activeVarUsd)}",
+                            subValue = "${String.format(Locale.US, "%.2f", activeVarPct)}% of equity",
+                            accent = QuantGold,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AdvancedRiskHeroTile(
+                            title = "EXPECTED SHORTFALL",
+                            primaryValue = "-$${String.format(Locale.US, "%,.0f", activeEsUsd)}",
+                            subValue = "${String.format(Locale.US, "%.2f", activeEsPct)}% ES tail",
+                            accent = BearishCrimson,
+                            modifier = Modifier.weight(1f)
+                        )
+                        AdvancedRiskHeroTile(
+                            title = "SHARPE RATIO",
+                            primaryValue = String.format(Locale.US, "%.2f", riskMetrics.portfolioSharpe),
+                            subValue = sharpeTier,
+                            accent = sharpeColor,
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+
+                    // Secondary Institutional Risk Row: Sortino, Ann. Volatility, Max Drawdown, Calmar
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        RiskStatChip(
+                            "SORTINO",
+                            String.format(Locale.US, "%.2f", riskMetrics.portfolioSortino),
+                            SignalCyan,
+                            Modifier.weight(1f)
+                        )
+                        RiskStatChip(
+                            "ANN. VOL",
+                            "${String.format(Locale.US, "%.1f", riskMetrics.annualizedVolatilityPct)}%",
+                            QuantGold,
+                            Modifier.weight(1f)
+                        )
+                        RiskStatChip(
+                            "MAX DD",
+                            "${String.format(Locale.US, "%.1f", riskMetrics.portfolioMaxDrawdownPct)}%",
+                            BearishCrimson,
+                            Modifier.weight(1f)
+                        )
+                        RiskStatChip(
+                            "CALMAR",
+                            String.format(Locale.US, "%.2f", riskMetrics.calmarRatio),
+                            SignalEmerald,
+                            Modifier.weight(1f)
+                        )
+                    }
+
+                    // Live Tail Distribution & VaR / Expected Shortfall Chart
+                    if (riskMetrics.simulatedPnlHistogram.isNotEmpty()) {
+                        TailRiskDistributionChart(
+                            sortedPnls = riskMetrics.simulatedPnlHistogram,
+                            varThresholdUsd = activeVarUsd,
+                            esTailUsd = activeEsUsd,
+                            confLabel = confLabel
+                        )
                     }
                 }
             }
@@ -467,7 +663,12 @@ fun RiskPortfolioScreen(
             }
         }
 
-        // 8. Account Sign Out
+        // 8. About Section (Build Version, Developer, Profile Picture & GitHub)
+        item {
+            AboutDeveloperCard()
+        }
+
+        // 9. Account Sign Out
         item {
             OutlinedButton(
                 onClick = onSignOut,
@@ -529,8 +730,128 @@ private fun RiskStatChip(
             modifier = Modifier.padding(10.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-            Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold)
+            Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
+            Text(value, style = MaterialTheme.typography.labelLarge, color = color, fontWeight = FontWeight.Bold, maxLines = 1)
         }
+    }
+}
+
+@Composable
+private fun AdvancedRiskHeroTile(
+    title: String,
+    primaryValue: String,
+    subValue: String,
+    accent: Color,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        color = ObsidianCard,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, accent.copy(alpha = 0.4f)),
+        modifier = modifier
+    ) {
+        Column(
+            modifier = Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            Text(title, style = MaterialTheme.typography.labelSmall, color = TextMuted, maxLines = 1)
+            Text(primaryValue, style = MaterialTheme.typography.titleMedium, color = accent, fontWeight = FontWeight.Bold, maxLines = 1)
+            Text(subValue, style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1)
+        }
+    }
+}
+
+@Composable
+private fun TailRiskDistributionChart(
+    sortedPnls: List<Double>,
+    varThresholdUsd: Double,
+    esTailUsd: Double,
+    confLabel: String
+) {
+    Surface(
+        color = ObsidianCard,
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, ObsidianBorder),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(
+            modifier = Modifier.padding(12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text(
+                    text = "Simulated 1D P&L & Tail Risk ($confLabel VaR / ES)",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            Canvas(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(84.dp)
+            ) {
+                val maxAbs = sortedPnls.maxOfOrNull { kotlin.math.abs(it) }?.coerceAtLeast(1.0) ?: 1.0
+                val midY = size.height / 2f
+                val barCount = sortedPnls.size.coerceAtLeast(1)
+                val stepW = size.width / barCount
+                val barW = (stepW * 0.72f).coerceAtLeast(2f)
+
+                // Zero P&L baseline
+                drawLine(
+                    color = ObsidianBorder,
+                    start = Offset(0f, midY),
+                    end = Offset(size.width, midY),
+                    strokeWidth = 1.dp.toPx()
+                )
+
+                sortedPnls.forEachIndexed { idx, pnl ->
+                    val frac = (kotlin.math.abs(pnl) / maxAbs).toFloat().coerceIn(0.05f, 0.92f)
+                    val barH = frac * (midY - 4.dp.toPx())
+                    val x = idx * stepW + (stepW - barW) / 2f
+                    val topY = if (pnl >= 0.0) midY - barH else midY
+                    val color = when {
+                        pnl <= -esTailUsd -> BearishCrimson
+                        pnl <= -varThresholdUsd -> QuantGold
+                        pnl < 0.0 -> BearishCrimson.copy(alpha = 0.55f)
+                        else -> SignalEmerald.copy(alpha = 0.85f)
+                    }
+                    drawRect(
+                        color = color,
+                        topLeft = Offset(x, topY),
+                        size = Size(barW, barH)
+                    )
+                }
+            }
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                TailLegendDot("ES Tail", BearishCrimson)
+                TailLegendDot("VaR Zone", QuantGold)
+                TailLegendDot("Upside", SignalEmerald)
+            }
+        }
+    }
+}
+
+@Composable
+private fun TailLegendDot(label: String, color: Color) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(8.dp)
+                .background(color, RoundedCornerShape(4.dp))
+        )
+        Text(text = label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
     }
 }

@@ -115,6 +115,9 @@ class TradingViewModel(
     private val _latestScanBatch = MutableStateFlow<List<SignalScanRecord>>(emptyList())
     val latestScanBatch: StateFlow<List<SignalScanRecord>> = _latestScanBatch.asStateFlow()
 
+    private val _candleCache = MutableStateFlow<Map<String, List<Candle>>>(emptyMap())
+    private val _equitySeries = MutableStateFlow<List<Double>>(emptyList())
+
     val accountState: StateFlow<PaperAccount> = firestoreRepo.observeAccount(currentUserId)
         .catch { error ->
             unwrapAndLog(error, "account")
@@ -158,17 +161,33 @@ class TradingViewModel(
         }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), emptyList())
 
+    private data class AccountTelemetryInputs(
+        val account: PaperAccount,
+        val positions: List<Position>,
+        val quotes: Map<String, MarketQuote>
+    )
+
+    private data class MarketTelemetryInputs(
+        val backtests: List<BacktestResult>,
+        val candleCache: Map<String, List<Candle>>,
+        val equityHistory: List<Double>
+    )
+
     val riskMetricsState: StateFlow<PortfolioRiskMetrics> = combine(
-        accountState,
-        positionsState,
-        _uiState,
-        backtestsState
-    ) { account, positions, terminal, backtests ->
+        combine(accountState, positionsState, _uiState) { acc, pos, terminal ->
+            AccountTelemetryInputs(acc, pos, terminal.quotes)
+        },
+        combine(backtestsState, _candleCache, _equitySeries) { bt, candles, eqHist ->
+            MarketTelemetryInputs(bt, candles, eqHist)
+        }
+    ) { acctInputs, mktInputs ->
         RiskAnalyticsEngine.computeRiskMetrics(
-            account = account,
-            positions = positions,
-            quotes = terminal.quotes,
-            backtests = backtests
+            account = acctInputs.account,
+            positions = acctInputs.positions,
+            quotes = acctInputs.quotes,
+            backtests = mktInputs.backtests,
+            candleCache = mktInputs.candleCache,
+            liveEquityHistory = mktInputs.equityHistory
         )
     }.stateIn(
         viewModelScope,
@@ -245,6 +264,7 @@ class TradingViewModel(
                     merged.putAll(map)
                     state.copy(quotes = merged)
                 }
+                recordLiveEquitySample()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -279,6 +299,7 @@ class TradingViewModel(
                     candles = feed.candles,
                     newsContext = pairNews
                 )
+                _candleCache.update { it + (spec.symbol to feed.candles) }
                 _uiState.update { state ->
                     val updatedQuotes = state.quotes.toMutableMap()
                     updatedQuotes[spec.symbol] = feed.quote
@@ -294,6 +315,7 @@ class TradingViewModel(
                         isChartLoading = false
                     )
                 }
+                recordLiveEquitySample()
                 startRealtimeTicker(spec.symbol)
                 evaluateAutomatedTriggers(spec.symbol, feed.quote.price)
             } catch (e: CancellationException) {
@@ -338,6 +360,7 @@ class TradingViewModel(
                         )
                         val markers = signalScannerEngine.computeChartSignalMarkers(feed.candles, feed.indicators)
                         val pairNews = forexFactoryRepo.evaluatePairNewsImpact(spec, _uiState.value.economicEvents)
+                        _candleCache.update { it + (spec.symbol to feed.candles) }
                         _uiState.update { state ->
                             val updatedQuotes = state.quotes.toMutableMap()
                             updatedQuotes[spec.symbol] = feed.quote
@@ -351,6 +374,7 @@ class TradingViewModel(
                                 activePairNews = pairNews
                             )
                         }
+                        recordLiveEquitySample()
                         evaluateAutomatedTriggers(spec.symbol, feed.quote.price)
                     } catch (e: CancellationException) {
                         throw e
@@ -394,7 +418,32 @@ class TradingViewModel(
                 asks = asks
             )
         }
+        recordLiveEquitySample()
         evaluateAutomatedTriggers(symbol, livePrice)
+    }
+
+    private fun recordLiveEquitySample() {
+        val acct = accountState.value
+        val posList = positionsState.value
+        val quotesMap = _uiState.value.quotes
+        var margin = 0.0
+        var unrealized = 0.0
+        for (pos in posList) {
+            if (pos.status == "OPEN") {
+                val p = quotesMap[pos.symbol]?.price?.takeIf { it > 0.0 } ?: pos.entryPrice
+                margin += pos.marginUsedUsd()
+                unrealized += pos.unrealizedPnl(p)
+            }
+        }
+        val eq = (acct.cashBalance + margin + unrealized).coerceAtLeast(0.0)
+        _equitySeries.update { prev ->
+            val last = prev.lastOrNull()
+            if (last == null || abs(eq - last) > 0.01) {
+                (prev + eq).takeLast(120)
+            } else {
+                prev
+            }
+        }
     }
 
     private fun evaluateAutomatedTriggers(symbol: String, livePrice: Double) {
@@ -762,6 +811,7 @@ class TradingViewModel(
                             async {
                                 try {
                                     val feed = marketRepo.fetchCandlesAndQuote(spec, tf)
+                                    _candleCache.update { it + (spec.symbol to feed.candles) }
                                     val newsCtx = forexFactoryRepo.evaluatePairNewsImpact(spec, ffFeed.events)
                                     val record = signalScannerEngine.evaluateAndBacktestPair(
                                         userId = currentUserId,

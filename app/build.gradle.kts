@@ -16,8 +16,8 @@ android {
     applicationId = "com.aistudio.quantsignal.vxkrmq"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = 786
+    versionName = "7.8.6"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
