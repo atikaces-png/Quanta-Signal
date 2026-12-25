@@ -12,7 +12,8 @@ enum class StrategyEngine(val displayName: String, val badge: String) {
     FREQTRADE("Freqtrade", "FREQTRADE"),
     JESSE("Jesse AI", "JESSE"),
     QLIB("Microsoft Qlib", "QLIB"),
-    BACKTESTING_PY("Backtesting.py", "BT.PY");
+    BACKTESTING_PY("Backtesting.py", "BT.PY"),
+    OB_RETEST("Order Block Retest (SMC)", "SMC OB");
 
     companion object {
         fun fromRaw(raw: String): StrategyEngine =
@@ -48,10 +49,13 @@ data class Position(
     val leverage: Double = 1.0,
     val stopLoss: Double? = null,
     val takeProfit: Double? = null,
+    val trailingStopPct: Double? = null,
+    val peakPrice: Double? = null,
     val strategyName: String = "Manual",
     val status: String = "OPEN",
     val exitPrice: Double? = null,
     val realizedPnl: Double? = null,
+    val closeReason: String? = null,
     @ServerTimestamp val createdAt: Timestamp? = null,
     @ServerTimestamp val updatedAt: Timestamp? = null
 ) {
@@ -78,6 +82,9 @@ data class TradeOrder(
     val quantity: Double = 0.0,
     val limitPrice: Double? = null,
     val fillPrice: Double? = null,
+    val stopLoss: Double? = null,
+    val takeProfit: Double? = null,
+    val strategyName: String = "Manual",
     val leverage: Double = 1.0,
     val status: String = "FILLED",
     val source: String = "MANUAL",

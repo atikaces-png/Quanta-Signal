@@ -1,12 +1,17 @@
 package com.example.engine
 
+import com.example.data.MarketCatalog
 import com.example.data.MarketDataRepository
 import com.example.model.BacktestResult
 import com.example.model.BacktestRunOutput
 import com.example.model.BacktestTradeLog
 import com.example.model.BotStrategy
 import com.example.model.Candle
+import com.example.model.LiquidityPoolType
+import com.example.model.OrderBlockGrade
+import com.example.model.OrderBlockType
 import com.example.model.StrategyEngine
+import com.example.model.StructureBreakType
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
@@ -203,6 +208,32 @@ class QuantBacktestEngine(
         )
     }
 
+    fun evaluateLatestEntrySignal(
+        strategy: BotStrategy,
+        candles: List<Candle>
+    ): String? {
+        if (candles.size < 25) return null
+        val engineType = StrategyEngine.fromRaw(strategy.engine)
+        val closes = candles.map { it.close }
+        val fastPeriod = strategy.fastPeriod.toInt().coerceIn(2, 60)
+        val slowPeriod = strategy.slowPeriod.toInt().coerceIn(fastPeriod + 2, 120)
+        val fastEma = ema(closes, fastPeriod)
+        val slowEma = ema(closes, slowPeriod)
+        val indicators = marketDataRepository.computeIndicators(candles)
+        val lastIdx = candles.lastIndex
+        return evaluateEntrySignal(
+            engineType = engineType,
+            i = lastIdx,
+            candles = candles,
+            fastEma = fastEma,
+            slowEma = slowEma,
+            rsi = indicators.rsi14,
+            bbLower = indicators.bbLower,
+            bbUpper = indicators.bbUpper,
+            strategy = strategy
+        )
+    }
+
     private fun evaluateEntrySignal(
         engineType: StrategyEngine,
         i: Int,
@@ -256,7 +287,52 @@ class QuantBacktestEngine(
                 else if (fCur < sCur && rsiVal in strategy.rsiBuyThreshold..55.0) "SHORT"
                 else null
             }
+            StrategyEngine.OB_RETEST -> {
+                evaluateOrderBlockEntrySignal(strategy, candles, i)
+            }
         }
+    }
+
+    private fun evaluateOrderBlockEntrySignal(
+        strategy: BotStrategy,
+        candles: List<Candle>,
+        i: Int
+    ): String? {
+        if (i < 26) return null
+        val start = max(0, i - 68)
+        // Analyze strictly closed bars up through i - 1 (non-repainting), evaluate bar[i] reaction
+        val historySlice = candles.subList(start, i + 1)
+        val spec = MarketCatalog.find(strategy.symbol)
+        val bar = candles[i]
+        val snap = OrderBlockEngine.analyze(spec, strategy.timeframe, historySlice, bar.close)
+
+        // 1. Fresh Liquidity Sweep & Reclaim trigger
+        val freshSweep = snap.liquidityPools
+            .filter { it.swept && it.sweptCandleIndex != null && it.sweptCandleIndex >= snap.closedCandleCount - 2 }
+            .maxByOrNull { it.sweptCandleIndex ?: 0 }
+        if (freshSweep != null) {
+            if (freshSweep.type == LiquidityPoolType.SSL && bar.close > freshSweep.price && bar.close > bar.open) {
+                return "LONG"
+            }
+            if (freshSweep.type == LiquidityPoolType.BSL && bar.close < freshSweep.price && bar.close < bar.open) {
+                return "SHORT"
+            }
+        }
+
+        // 2. Active A+/A/B Order Block Retest trigger
+        val bullOb = snap.activeBullishObs
+            .filter { it.grade != OrderBlockGrade.C }
+            .firstOrNull { ob -> bar.low <= ob.zoneHigh * 1.001 && bar.close >= ob.zoneLow }
+        if (bullOb != null && bar.close >= bar.open) {
+            return "LONG"
+        }
+        val bearOb = snap.activeBearishObs
+            .filter { it.grade != OrderBlockGrade.C }
+            .firstOrNull { ob -> bar.high >= ob.zoneLow * 0.999 && bar.close <= ob.zoneHigh }
+        if (bearOb != null && bar.close <= bar.open) {
+            return "SHORT"
+        }
+        return null
     }
 
     private fun evaluateExitSignal(
@@ -286,6 +362,26 @@ class QuantBacktestEngine(
             StrategyEngine.QLIB ->
                 (side == "LONG" && fCur < sCur && rsiVal > 62.0) ||
                     (side == "SHORT" && fCur > sCur && rsiVal < 38.0)
+            StrategyEngine.OB_RETEST -> {
+                if (i < 26) false else {
+                    val start = max(0, i - 68)
+                    val spec = MarketCatalog.find(strategy.symbol)
+                    val snap = OrderBlockEngine.analyze(spec, strategy.timeframe, candles.subList(start, i + 1), close)
+                    val lastBr = snap.structureBreaks.lastOrNull()
+                    val opposingBreak = when {
+                        side == "LONG" && lastBr != null ->
+                            lastBr.type == StructureBreakType.CHOCH_BEAR && lastBr.candleIndex >= snap.closedCandleCount - 2
+                        side == "SHORT" && lastBr != null ->
+                            lastBr.type == StructureBreakType.CHOCH_BULL && lastBr.candleIndex >= snap.closedCandleCount - 2
+                        else -> false
+                    }
+                    val hitOpposingOb = when (side) {
+                        "LONG" -> snap.activeBearishObs.any { it.grade == OrderBlockGrade.A_PLUS && close >= it.zoneLow }
+                        else -> snap.activeBullishObs.any { it.grade == OrderBlockGrade.A_PLUS && close <= it.zoneHigh }
+                    }
+                    opposingBreak || hitOpposingOb
+                }
+            }
         }
     }
 

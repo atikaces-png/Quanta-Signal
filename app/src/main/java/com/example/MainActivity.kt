@@ -42,6 +42,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.material3.TopAppBar
 import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
@@ -75,6 +76,8 @@ import com.example.data.MarketDataRepository
 import com.example.data.TradingFirestoreRepository
 import com.example.engine.QuantBacktestEngine
 import com.example.firebase.configureAppCheck
+import com.example.notifications.AlertsRepository
+import com.example.notifications.TradeNotificationManager
 import com.example.ui.TradingViewModel
 import com.example.ui.auth.AuthScreen
 import com.example.ui.auth.signOutUser
@@ -170,7 +173,9 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                     marketRepo = marketRepo,
                     aiRepo = AiTradingRepository(),
                     backtestEngine = QuantBacktestEngine(marketRepo),
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    notificationManager = TradeNotificationManager(app),
+                    alertsRepository = AlertsRepository(app)
                 )
             }
         }
@@ -190,6 +195,11 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
     val scannerProgress by viewModel.scannerProgress.collectAsStateWithLifecycle()
     val activeScanResult by viewModel.activeScanResult.collectAsStateWithLifecycle()
     val latestScanBatch by viewModel.latestScanBatch.collectAsStateWithLifecycle()
+    val alertPrefs by viewModel.alertPrefs.collectAsStateWithLifecycle()
+    val pendingBotAlerts by viewModel.pendingBotAlerts.collectAsStateWithLifecycle()
+    val priceAlerts by viewModel.priceAlerts.collectAsStateWithLifecycle()
+    val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
+    val favoriteSymbols by viewModel.favoriteSymbols.collectAsStateWithLifecycle()
 
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -369,9 +379,23 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                     color = if (isErrorBanner) MaterialTheme.colorScheme.onErrorContainer else SignalEmerald,
                                     modifier = Modifier.weight(1f)
                                 )
+                                val topBotAlert = pendingBotAlerts.firstOrNull()
+                                if (!isErrorBanner && topBotAlert != null && activeBanner.startsWith("Bot Alert:")) {
+                                    TextButton(
+                                        onClick = { viewModel.confirmBotSignalAlert(topBotAlert) },
+                                        modifier = Modifier.testTag("banner_confirm_bot_alert")
+                                    ) {
+                                        Text(
+                                            text = "Confirm",
+                                            color = SignalEmerald,
+                                            fontWeight = FontWeight.Bold,
+                                            style = MaterialTheme.typography.labelLarge
+                                        )
+                                    }
+                                }
                                 IconButton(
                                     onClick = viewModel::clearBanner,
-                                    modifier = Modifier.size(32.dp)
+                                    modifier = Modifier.size(48.dp)
                                 ) {
                                     Icon(
                                         imageVector = Icons.Filled.Close,
@@ -399,17 +423,48 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                 MarketsTerminalScreen(
                                     uiState = uiState,
                                     riskMetrics = riskMetrics,
+                                    positions = positions,
+                                    orders = orders,
                                     onSelectAssetFilter = viewModel::setAssetFilter,
                                     onSelectInstrument = viewModel::selectInstrument,
                                     onToggleEma = viewModel::toggleEmaOverlay,
                                     onToggleBollinger = viewModel::toggleBollingerOverlay,
                                     onToggleVolume = viewModel::toggleVolumeOverlay,
                                     onRefreshMarket = viewModel::refreshAllQuotes,
-                                    onSubmitOrder = { sym, side, type, qty, limit, lev, sl, tp ->
-                                        viewModel.submitPaperOrder(sym, side, type, qty, limit, lev, sl, tp)
+                                    onSubmitOrder = { sym, side, type, qty, limit, lev, sl, tp, trailPct ->
+                                        viewModel.submitPaperOrder(
+                                            symbol = sym,
+                                            side = side,
+                                            orderType = type,
+                                            quantity = qty,
+                                            limitPrice = limit,
+                                            leverage = lev,
+                                            stopLoss = sl,
+                                            takeProfit = tp,
+                                            trailingStopPct = trailPct
+                                        )
                                     },
+                                    onUpdatePositionProtection = viewModel::updatePositionProtection,
+                                    onUpdatePendingOrder = viewModel::updatePendingOrder,
+                                    onClosePosition = viewModel::closeOpenPosition,
+                                    onCancelOrder = viewModel::cancelOrder,
                                     onOpenAiAgents = { navigateToTab(TerminalTab.AI_BOTS) },
-                                    onOpenSignals = { navigateToTab(TerminalTab.SIGNALS) }
+                                    onOpenSignals = { navigateToTab(TerminalTab.SIGNALS) },
+                                    onRefreshOrderBook = viewModel::refreshOrderBookNow,
+                                    favoriteSymbols = favoriteSymbols,
+                                    onToggleFavorite = viewModel::toggleFavoriteSymbol,
+                                    priceAlerts = priceAlerts,
+                                    onCreatePriceAlert = viewModel::addPriceAlert,
+                                    onToggleOrderBlocks = viewModel::toggleOrderBlocksOverlay,
+                                    onToggleFvg = viewModel::toggleFvgOverlay,
+                                    onToggleLiquidity = viewModel::toggleLiquidityOverlay,
+                                    onToggleEquilibrium = viewModel::toggleEquilibriumOverlay,
+                                    onToggleSignals = viewModel::toggleSignalsOverlay,
+                                    onToggleKillzones = viewModel::toggleKillzonesOverlay,
+                                    onRefreshNews = { viewModel.refreshForexFactoryNews(forceRefresh = true) },
+                                    onScanOrderBlocks = { allTfs -> viewModel.scanOrderBlocksUniverse(scanAllTimeframes = allTfs) },
+                                    onScanOrderBlocksActivePairAllTfs = viewModel::scanOrderBlocksCurrentPairAllTimeframes,
+                                    defaultRiskPct = account.defaultRiskPerTradePct
                                 )
                             }
                             composable(TerminalTab.SIGNALS.route) {
@@ -442,7 +497,10 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                     onSaveStrategy = viewModel::saveStrategy,
                                     onToggleBotActive = viewModel::toggleBotActive,
                                     onDeleteStrategy = viewModel::deleteBotStrategy,
-                                    onRunBacktest = { strat -> viewModel.runBacktest(strat, saveToCloud = true) }
+                                    onRunBacktest = { strat -> viewModel.runBacktest(strat, saveToCloud = true) },
+                                    pendingBotAlerts = pendingBotAlerts,
+                                    onConfirmBotAlert = viewModel::confirmBotSignalAlert,
+                                    onDismissBotAlert = viewModel::dismissBotSignalAlert
                                 )
                             }
                             composable(TerminalTab.RISK.route) {
@@ -458,7 +516,20 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                     onResetAccount = viewModel::resetPaperPortfolio,
                                     onSignOut = {
                                         signOutUser(credentialManager, scope)
-                                    }
+                                    },
+                                    onUpdatePositionProtection = viewModel::updatePositionProtection,
+                                    onUpdatePendingOrder = viewModel::updatePendingOrder,
+                                    alertPrefs = alertPrefs,
+                                    onToggleExecutionAlerts = viewModel::setExecutionAlertsEnabled,
+                                    onToggleBotSignalAlerts = viewModel::setBotSignalAlertsEnabled,
+                                    onToggleObRetestAlerts = viewModel::setObRetestAlertsEnabled,
+                                    onToggleLiquiditySweepAlerts = viewModel::setLiquiditySweepAlertsEnabled,
+                                    priceAlerts = priceAlerts,
+                                    alertHistory = alertHistory,
+                                    onCreatePriceAlert = viewModel::addPriceAlert,
+                                    onTogglePriceAlert = viewModel::togglePriceAlert,
+                                    onDeletePriceAlert = viewModel::deletePriceAlert,
+                                    onClearAlertHistory = viewModel::clearAlertHistory
                                 )
                             }
                         }

@@ -46,10 +46,12 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.model.SignalScanRecord
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianSurface
@@ -203,15 +205,20 @@ fun SignalResultGraphicalCard(
                     )
                     Text(
                         text = "FF ${record.newsImpactLevel}",
-                        style = MaterialTheme.typography.labelSmall,
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Bold
+                        ),
                         color = newsColor,
-                        fontWeight = FontWeight.Bold
+                        maxLines = 1,
+                        softWrap = false
                     )
                     Text(
                         text = record.newsHeadline.ifBlank { "No high-impact calendar events nearby" },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.weight(1f)
                     )
                 }
@@ -276,7 +283,7 @@ fun SignalResultGraphicalCard(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "BACKTEST",
+                                text = "OOS • NET",
                                 style = MaterialTheme.typography.labelSmall,
                                 color = TextMuted
                             )

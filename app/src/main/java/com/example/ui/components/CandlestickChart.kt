@@ -78,9 +78,17 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.formatTimeLabel
+import com.example.engine.MarketSessionEngine
 import com.example.model.Candle
 import com.example.model.CandleSignalMarker
 import com.example.model.IndicatorSnapshot
+import com.example.model.LiquidityPoolType
+import com.example.model.OrderBlockSnapshot
+import com.example.model.OrderBlockStatus
+import com.example.model.OrderBlockType
+import com.example.model.Position
+import com.example.model.Timeframe
+import com.example.model.TradeOrder
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianCard
@@ -115,6 +123,16 @@ fun InteractiveCandlestickChart(
     isLoading: Boolean,
     signalMarkers: List<CandleSignalMarker> = emptyList(),
     instrumentKey: String = "",
+    activePositions: List<Position> = emptyList(),
+    pendingOrders: List<TradeOrder> = emptyList(),
+    showOrderBlocks: Boolean = false,
+    showFvg: Boolean = true,
+    showLiquidity: Boolean = true,
+    showEquilibrium: Boolean = true,
+    showSignals: Boolean = true,
+    showKillzones: Boolean = true,
+    timeframe: Timeframe = Timeframe.M15,
+    orderBlockSnapshot: OrderBlockSnapshot? = null,
     modifier: Modifier = Modifier
 ) {
     val totalCount = candles.size
@@ -643,6 +661,44 @@ fun InteractiveCandlestickChart(
                             val maxVol = max(visibleCandles.maxOf { it.volume }, 1.0)
 
                             clipRect(left = 0f, top = 0f, right = plotW, bottom = plotH) {
+                                // SMC Killzone Session Shading (intraday 1m–1h)
+                                if (showKillzones) {
+                                    val sessionSpans = MarketSessionEngine.computeChartSessionSpans(visibleCandles, timeframe)
+                                    sessionSpans.forEach { span ->
+                                        val xStart = span.startLocalIndex * slotW
+                                        val xEnd = (span.endLocalIndex + 1) * slotW
+                                        val bandW = max(2f, xEnd - xStart)
+                                        val accent = span.session.accent
+                                        drawRect(
+                                            color = accent.copy(alpha = 0.065f),
+                                            topLeft = Offset(xStart, 0f),
+                                            size = Size(bandW, chartHeight)
+                                        )
+                                        drawLine(
+                                            color = accent.copy(alpha = 0.45f),
+                                            start = Offset(xStart, 0f),
+                                            end = Offset(xEnd, 0f),
+                                            strokeWidth = 2f
+                                        )
+                                        if (bandW >= 34f) {
+                                            val kzLayout = textMeasurer.measure(
+                                                text = span.session.shortLabel,
+                                                style = liveBadgeTextStyle.copy(
+                                                    color = accent.copy(alpha = 0.85f),
+                                                    fontSize = 8.5.sp
+                                                )
+                                            )
+                                            drawText(
+                                                textLayoutResult = kzLayout,
+                                                topLeft = Offset(
+                                                    x = xStart + 4f,
+                                                    y = 4f
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+
                                 // Volume bars
                                 if (showVolume) {
                                     visibleCandles.forEachIndexed { i, c ->
@@ -681,6 +737,201 @@ fun InteractiveCandlestickChart(
                                     }
                                     drawPath(upperPath, color = SignalCyan.copy(alpha = 0.45f), style = Stroke(width = 2f))
                                     drawPath(lowerPath, color = SignalCyan.copy(alpha = 0.45f), style = Stroke(width = 2f))
+                                }
+
+                                // Non-repainting Order Blocks, Fair Value Gaps, Equilibrium & BSL/SSL Liquidity Pools
+                                val obSnap = orderBlockSnapshot
+                                if (obSnap != null) {
+                                    // 1. Dealing Range Equilibrium (50%) dashed midline
+                                    if (showEquilibrium && obSnap.equilibriumPrice in padMin..padMax) {
+                                        val eqY = yForPrice(obSnap.equilibriumPrice)
+                                        drawLine(
+                                            color = QuantGold.copy(alpha = 0.42f),
+                                            start = Offset(0f, eqY),
+                                            end = Offset(plotW, eqY),
+                                            strokeWidth = 1.2f,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(5f, 7f))
+                                        )
+                                        val eqTag = textMeasurer.measure(
+                                            text = "EQ 50%",
+                                            style = liveBadgeTextStyle.copy(color = QuantGold, fontSize = 8.sp)
+                                        )
+                                        drawText(
+                                            textLayoutResult = eqTag,
+                                            topLeft = Offset(4f, (eqY - eqTag.size.height - 2f).coerceIn(2f, max(2f, chartHeight - eqTag.size.height - 2f)))
+                                        )
+                                    }
+
+                                    // 2. Open Fair Value Gaps (top 2)
+                                    if (showFvg) obSnap.fairValueGaps
+                                        .filter { !it.filled }
+                                        .takeLast(2)
+                                        .forEach { fvg ->
+                                            val startLocal = (fvg.candleIndex - offsetStart).coerceAtLeast(0)
+                                            if (startLocal < visibleCandles.size) {
+                                                val topP = min(fvg.gapHigh, padMax)
+                                                val botP = max(fvg.gapLow, padMin)
+                                                if (topP > botP) {
+                                                    val xStart = (startLocal * slotW).coerceIn(0f, plotW)
+                                                    val yTop = yForPrice(topP)
+                                                    val yBot = yForPrice(botP)
+                                                    val boxH = max(4f, yBot - yTop)
+                                                    val fvgColor = if (fvg.type == OrderBlockType.BULLISH) SignalCyan else QuantGold
+                                                    drawRect(
+                                                        color = fvgColor.copy(alpha = 0.11f),
+                                                        topLeft = Offset(xStart, yTop),
+                                                        size = Size(max(12f, plotW - xStart), boxH)
+                                                    )
+                                                    drawRect(
+                                                        color = fvgColor.copy(alpha = 0.30f),
+                                                        topLeft = Offset(xStart, yTop),
+                                                        size = Size(max(12f, plotW - xStart), boxH),
+                                                        style = Stroke(width = 1f)
+                                                    )
+                                                    val fvgLayout = textMeasurer.measure(
+                                                        text = "FVG",
+                                                        style = liveBadgeTextStyle.copy(color = fvgColor, fontSize = 8.sp)
+                                                    )
+                                                    drawText(
+                                                        textLayoutResult = fvgLayout,
+                                                        topLeft = Offset(
+                                                            x = (plotW - fvgLayout.size.width - 4f).coerceAtLeast(xStart + 2f),
+                                                            y = yTop.coerceIn(2f, max(2f, chartHeight - fvgLayout.size.height - 2f))
+                                                        )
+                                                    )
+                                                }
+                                            }
+                                        }
+
+                                    // 3. Active Order Blocks (top 3 Bullish + top 3 Bearish)
+                                    val drawnObs = if (showOrderBlocks) {
+                                        obSnap.activeBullishObs.take(3) + obSnap.activeBearishObs.take(3)
+                                    } else emptyList()
+                                    drawnObs.forEach { ob ->
+                                        val topP = min(ob.zoneHigh, padMax)
+                                        val botP = max(ob.zoneLow, padMin)
+                                        if (topP <= botP) return@forEach
+                                        val xStart = max(0, ob.originCandleIndex - offsetStart) * slotW
+                                        val clampedX = xStart.coerceIn(0f, plotW - 12f)
+                                        val yTop = yForPrice(topP)
+                                        val yBot = yForPrice(botP)
+                                        val zoneH = max(8f, yBot - yTop)
+                                        val isBull = ob.type == OrderBlockType.BULLISH
+                                        val obColor = if (isBull) SignalEmerald else BearishCrimson
+                                        val fillAlpha = if (ob.status == OrderBlockStatus.UNMITIGATED) 0.16f else 0.09f
+
+                                        // Zone shaded box
+                                        drawRect(
+                                            color = obColor.copy(alpha = fillAlpha),
+                                            topLeft = Offset(clampedX, yTop),
+                                            size = Size(max(12f, plotW - clampedX), zoneH)
+                                        )
+                                        // Strong left origin accent edge
+                                        drawLine(
+                                            color = obColor.copy(alpha = 0.85f),
+                                            start = Offset(clampedX, yTop),
+                                            end = Offset(clampedX, yTop + zoneH),
+                                            strokeWidth = 3f
+                                        )
+                                        // Top/bottom zone borders
+                                        drawLine(
+                                            color = obColor.copy(alpha = 0.55f),
+                                            start = Offset(clampedX, yTop),
+                                            end = Offset(plotW, yTop),
+                                            strokeWidth = 1f
+                                        )
+                                        drawLine(
+                                            color = obColor.copy(alpha = 0.55f),
+                                            start = Offset(clampedX, yTop + zoneH),
+                                            end = Offset(plotW, yTop + zoneH),
+                                            strokeWidth = 1f
+                                        )
+                                        // Dashed 50% mean threshold midline
+                                        if (ob.midPrice in padMin..padMax) {
+                                            val midY = yForPrice(ob.midPrice)
+                                            drawLine(
+                                                color = obColor.copy(alpha = 0.40f),
+                                                start = Offset(clampedX, midY),
+                                                end = Offset(plotW, midY),
+                                                strokeWidth = 1f,
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(4f, 4f))
+                                            )
+                                        }
+
+                                        // Compact pill label (e.g. BULL OB A+ or TESTED)
+                                        val pillText = if (ob.status == OrderBlockStatus.TESTED) {
+                                            "${ob.type.shortLabel} ${ob.grade.label} • T"
+                                        } else {
+                                            "${ob.type.shortLabel} ${ob.grade.label}"
+                                        }
+                                        val obTagLayout = textMeasurer.measure(
+                                            text = pillText,
+                                            style = liveBadgeTextStyle.copy(color = ObsidianVoid, fontSize = 9.5.sp)
+                                        )
+                                        val pillW = obTagLayout.size.width + 10f
+                                        val pillH = obTagLayout.size.height + 4f
+                                        val pillX = (clampedX + 5f).coerceIn(2f, max(2f, plotW - pillW - 2f))
+                                        val pillY = (yTop + 2f).coerceIn(2f, max(2f, chartHeight - pillH - 2f))
+                                        drawRoundRect(
+                                            color = obColor.copy(alpha = 0.88f),
+                                            topLeft = Offset(pillX, pillY),
+                                            size = Size(pillW, pillH),
+                                            cornerRadius = CornerRadius(3f, 3f)
+                                        )
+                                        drawText(
+                                            textLayoutResult = obTagLayout,
+                                            topLeft = Offset(pillX + 4f, pillY + 1.5f)
+                                        )
+                                    }
+
+                                    // 4. BSL / SSL Liquidity Pools (top 2 active each + up to 1 recent swept)
+                                    val drawnPools = if (showLiquidity) {
+                                        val bslActive = obSnap.liquidityPools.filter { it.type == LiquidityPoolType.BSL && !it.swept }.take(2)
+                                        val sslActive = obSnap.liquidityPools.filter { it.type == LiquidityPoolType.SSL && !it.swept }.take(2)
+                                        val sweptPool = obSnap.liquidityPools.filter { it.swept }.take(1)
+                                        bslActive + sslActive + sweptPool
+                                    } else emptyList()
+                                    drawnPools.forEach { pool ->
+                                        if (pool.price !in padMin..padMax) return@forEach
+                                        val py = yForPrice(pool.price)
+                                        val lpColor = when {
+                                            pool.swept -> QuantGold
+                                            pool.type == LiquidityPoolType.BSL -> BearishCrimson
+                                            else -> SignalEmerald
+                                        }
+                                        val xStart = max(0, pool.firstCandleIndex - offsetStart) * slotW
+                                        val clampedX = xStart.coerceIn(0f, plotW - 18f)
+                                        drawLine(
+                                            color = lpColor.copy(alpha = 0.72f),
+                                            start = Offset(clampedX, py),
+                                            end = Offset(plotW, py),
+                                            strokeWidth = 1.3f,
+                                            pathEffect = PathEffect.dashPathEffect(floatArrayOf(3f, 4f))
+                                        )
+                                        val label = buildString {
+                                            append(pool.type.shortLabel)
+                                            if (pool.touches >= 2) append(" ${pool.touches}×")
+                                            if (pool.swept) append(" SWEPT")
+                                        }
+                                        val lpLayout = textMeasurer.measure(
+                                            text = label,
+                                            style = liveBadgeTextStyle.copy(color = ObsidianVoid, fontSize = 9.5.sp)
+                                        )
+                                        val pW = lpLayout.size.width + 10f
+                                        val pH = lpLayout.size.height + 4f
+                                        val pX = (plotW - pW - 4f).coerceIn(2f, max(2f, plotW - pW - 2f))
+                                        val pY = (py - pH / 2f).coerceIn(2f, max(2f, chartHeight - pH - 2f))
+                                        drawRoundRect(
+                                            color = lpColor.copy(alpha = 0.86f),
+                                            topLeft = Offset(pX, pY),
+                                            size = Size(pW, pH),
+                                            cornerRadius = CornerRadius(3f, 3f)
+                                        )
+                                        drawText(
+                                            textLayoutResult = lpLayout,
+                                            topLeft = Offset(pX + 4f, pY + 1f)
+                                        )
+                                    }
                                 }
 
                                 // Candlesticks
@@ -743,8 +994,56 @@ fun InteractiveCandlestickChart(
                                     pathEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f))
                                 )
 
+                                // Automated SL / TP / Entry / Pending Limit-Stop Price Lines
+                                fun drawOrderOverlayLine(price: Double, tag: String, lineColor: Color) {
+                                    if (price < padMin || price > padMax) return
+                                    val ly = yForPrice(price)
+                                    drawLine(
+                                        color = lineColor.copy(alpha = 0.85f),
+                                        start = Offset(0f, ly),
+                                        end = Offset(plotW, ly),
+                                        strokeWidth = 1.6f,
+                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 5f))
+                                    )
+                                    val tagLayout = textMeasurer.measure(
+                                        text = "$tag ${formatPrice(price, priceDecimals)}",
+                                        style = liveBadgeTextStyle.copy(color = ObsidianVoid, fontSize = 9.sp)
+                                    )
+                                    val pillW = tagLayout.size.width + 10f
+                                    val pillH = tagLayout.size.height + 4f
+                                    val pillY = (ly - pillH / 2f).coerceIn(2f, max(2f, chartHeight - pillH - 2f))
+                                    drawRoundRect(
+                                        color = lineColor.copy(alpha = 0.92f),
+                                        topLeft = Offset(6f, pillY),
+                                        size = Size(pillW, pillH),
+                                        cornerRadius = CornerRadius(4f, 4f)
+                                    )
+                                    drawText(
+                                        textLayoutResult = tagLayout,
+                                        topLeft = Offset(11f, pillY + 2f)
+                                    )
+                                }
+
+                                activePositions.forEach { pos ->
+                                    drawOrderOverlayLine(pos.entryPrice, "ENTRY", SignalCyan)
+                                    pos.stopLoss?.let { sl ->
+                                        val tag = if (pos.trailingStopPct != null) "TRAIL SL" else "SL"
+                                        drawOrderOverlayLine(sl, tag, BearishCrimson)
+                                    }
+                                    pos.takeProfit?.let { tp ->
+                                        drawOrderOverlayLine(tp, "TP", SignalEmerald)
+                                    }
+                                }
+                                pendingOrders.forEach { ord ->
+                                    ord.limitPrice?.let { lp ->
+                                        drawOrderOverlayLine(lp, "${ord.orderType} ${ord.side}", QuantGold)
+                                    }
+                                    ord.stopLoss?.let { sl -> drawOrderOverlayLine(sl, "ORD SL", BearishCrimson.copy(alpha = 0.7f)) }
+                                    ord.takeProfit?.let { tp -> drawOrderOverlayLine(tp, "ORD TP", SignalEmerald.copy(alpha = 0.7f)) }
+                                }
+
                                 // Multi-Repo BUY / SELL Signal Markers
-                                signalMarkers.forEach { marker ->
+                                if (showSignals) signalMarkers.forEach { marker ->
                                     val localIdx = marker.candleIndex - offsetStart
                                     if (localIdx in visibleCandles.indices) {
                                         val c = visibleCandles[localIdx]
@@ -880,7 +1179,10 @@ fun InteractiveCandlestickChart(
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
                         if (showEma) {
                             Text("EMA 9", style = MaterialTheme.typography.labelSmall, color = SignalCyan)
                             Text("EMA 21", style = MaterialTheme.typography.labelSmall, color = QuantGold)
@@ -888,7 +1190,22 @@ fun InteractiveCandlestickChart(
                         if (showBollinger) {
                             Text("BB(20,2)", style = MaterialTheme.typography.labelSmall, color = SignalCyan.copy(alpha = 0.8f))
                         }
-                        if (signalMarkers.isNotEmpty()) {
+                        if (showOrderBlocks && orderBlockSnapshot != null) {
+                            Text("OB", style = MaterialTheme.typography.labelSmall, color = SignalEmerald)
+                        }
+                        if (showFvg && orderBlockSnapshot != null) {
+                            Text("FVG", style = MaterialTheme.typography.labelSmall, color = QuantGold)
+                        }
+                        if (showLiquidity && orderBlockSnapshot != null) {
+                            Text("BSL/SSL", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
+                        }
+                        if (showEquilibrium && orderBlockSnapshot != null) {
+                            Text("EQ", style = MaterialTheme.typography.labelSmall, color = QuantGold.copy(alpha = 0.85f))
+                        }
+                        if (showKillzones) {
+                            Text("KZ", style = MaterialTheme.typography.labelSmall, color = SignalCyan.copy(alpha = 0.85f))
+                        }
+                        if (showSignals && signalMarkers.isNotEmpty()) {
                             Text("▲ BUY", style = MaterialTheme.typography.labelSmall, color = SignalEmerald)
                             Text("▼ SELL", style = MaterialTheme.typography.labelSmall, color = BearishCrimson)
                         }

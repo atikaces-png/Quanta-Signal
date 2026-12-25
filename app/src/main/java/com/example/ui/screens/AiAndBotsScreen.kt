@@ -7,6 +7,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -36,6 +37,7 @@ import com.example.model.AgentAnalysisReport
 import com.example.model.BacktestResult
 import com.example.model.BotStrategy
 import com.example.ui.AiTaskState
+import com.example.ui.BotSignalAlert
 import com.example.ui.TerminalUiState
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianCard
@@ -59,7 +61,10 @@ fun AiAndBotsScreen(
     onSaveStrategy: (BotStrategy) -> Unit,
     onToggleBotActive: (BotStrategy) -> Unit,
     onDeleteStrategy: (String) -> Unit,
-    onRunBacktest: (BotStrategy) -> Unit
+    onRunBacktest: (BotStrategy) -> Unit,
+    pendingBotAlerts: List<BotSignalAlert> = emptyList(),
+    onConfirmBotAlert: (BotSignalAlert) -> Unit = {},
+    onDismissBotAlert: (String) -> Unit = {}
 ) {
     var selectedMode by rememberSaveable { mutableIntStateOf(0) } // 0 = AI Agents, 1 = Automated Bots
 
@@ -92,11 +97,16 @@ fun AiAndBotsScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("mode_ai_agents")
                 ) {
                     Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("AI Agents", fontWeight = if (selectedMode == 0) FontWeight.Bold else FontWeight.Normal)
+                    Text(
+                        text = "AI Agents",
+                        style = MaterialTheme.typography.labelLarge,
+                        fontWeight = if (selectedMode == 0) FontWeight.Bold else FontWeight.Medium
+                    )
                 }
 
                 FilledTonalButton(
@@ -108,11 +118,17 @@ fun AiAndBotsScreen(
                     shape = RoundedCornerShape(10.dp),
                     modifier = Modifier
                         .weight(1f)
+                        .heightIn(min = 48.dp)
                         .testTag("mode_bot_lab")
                 ) {
                     Icon(Icons.Filled.PrecisionManufacturing, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(Modifier.width(6.dp))
-                    Text("Bot Lab (${strategies.size})", fontWeight = if (selectedMode == 1) FontWeight.Bold else FontWeight.Normal)
+                    val alertSuffix = if (pendingBotAlerts.isNotEmpty()) " • ${pendingBotAlerts.size}!" else ""
+                    Text(
+                        text = "Bot Lab (${strategies.size})$alertSuffix",
+                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = if (selectedMode == 1) FontWeight.Bold else FontWeight.Medium
+                    )
                 }
             }
         }
@@ -136,7 +152,10 @@ fun AiAndBotsScreen(
                 onSaveStrategy = onSaveStrategy,
                 onToggleBotActive = onToggleBotActive,
                 onDeleteStrategy = onDeleteStrategy,
-                onRunBacktest = onRunBacktest
+                onRunBacktest = onRunBacktest,
+                pendingBotAlerts = pendingBotAlerts,
+                onConfirmBotAlert = onConfirmBotAlert,
+                onDismissBotAlert = onDismissBotAlert
             )
         }
     }

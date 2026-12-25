@@ -3,6 +3,7 @@ package com.example.data
 import android.content.Context
 import android.util.Log
 import com.example.R
+import com.example.engine.ExecutionCostModel
 import com.example.firebase.OperationType
 import com.example.firebase.handleFirestoreError
 import com.example.model.AssetClass
@@ -287,7 +288,8 @@ class TradingFirestoreRepository(
         stopLoss: Double?,
         takeProfit: Double?,
         strategyName: String,
-        source: String
+        source: String,
+        trailingStopPct: Double? = null
     ): Result<Unit> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/orders"
         return try {
@@ -296,6 +298,28 @@ class TradingFirestoreRepository(
             require(quantity > 0.0) { "Quantity must be positive" }
             require(executionPrice > 0.0) { "Execution price must be positive" }
             require(leverage in 1.0..20.0) { "Leverage must be between 1x and 20x" }
+            if (orderType != "MARKET") {
+                require(limitPrice != null && limitPrice > 0.0) { "Trigger price must be positive for $orderType orders" }
+            }
+            if (trailingStopPct != null) {
+                require(trailingStopPct in 0.1..50.0) { "Trailing stop must be between 0.1% and 50%" }
+            }
+
+            val spreadBps = MarketCatalog.find(symbol).defaultSpreadBps
+            val fillEstimate = if (orderType == "MARKET") {
+                ExecutionCostModel.estimateEntryFill(
+                    assetClass = assetClass,
+                    side = side,
+                    orderType = orderType,
+                    rawPrice = executionPrice,
+                    quantity = quantity,
+                    spreadBps = spreadBps
+                )
+            } else null
+            val effectiveFillPrice = fillEstimate?.fillPrice ?: executionPrice
+            val entryFeeUsd = fillEstimate?.feeUsd ?: 0.0
+            val fillRefPrice = if (orderType == "MARKET") effectiveFillPrice else (limitPrice ?: executionPrice)
+            validateSlTpDirection(side = side, refPrice = fillRefPrice, stopLoss = stopLoss, takeProfit = takeProfit)
 
             val accountRef = db.collection("users").document(uid)
                 .collection("accounts").document(PRIMARY_ACCOUNT_ID)
@@ -309,16 +333,17 @@ class TradingFirestoreRepository(
                 return Result.failure(IllegalStateException("Risk Kill-Switch is active. Disable it in Risk settings before placing orders."))
             }
 
-            val fillRefPrice = if (orderType == "MARKET") executionPrice else (limitPrice ?: executionPrice)
             val requiredMargin = (quantity * fillRefPrice) / leverage
-            if (requiredMargin > account.cashBalance) {
+            val totalUpfront = requiredMargin + entryFeeUsd
+            if (totalUpfront > account.cashBalance) {
                 return Result.failure(
                     IllegalStateException(
-                        "Insufficient buying power. Required margin $${String.format("%.2f", requiredMargin)}, available $${String.format("%.2f", account.cashBalance)}."
+                        "Insufficient buying power. Required $${String.format("%.2f", totalUpfront)} (incl. $${String.format("%.2f", entryFeeUsd)} fee), available $${String.format("%.2f", account.cashBalance)}."
                     )
                 )
             }
 
+            val cleanStrategy = strategyName.take(64).ifBlank { "Manual" }
             val orderStatus = if (orderType == "MARKET") "FILLED" else "PENDING"
             val orderRef = db.collection("users").document(uid).collection("orders").document()
             path = orderRef.path
@@ -330,7 +355,10 @@ class TradingFirestoreRepository(
                 "orderType" to orderType,
                 "quantity" to quantity,
                 "limitPrice" to if (orderType == "MARKET") null else limitPrice,
-                "fillPrice" to if (orderStatus == "FILLED") executionPrice else null,
+                "fillPrice" to if (orderStatus == "FILLED") effectiveFillPrice else null,
+                "stopLoss" to stopLoss,
+                "takeProfit" to takeProfit,
+                "strategyName" to cleanStrategy,
                 "leverage" to leverage,
                 "status" to orderStatus,
                 "source" to source,
@@ -344,17 +372,23 @@ class TradingFirestoreRepository(
             if (orderStatus == "FILLED") {
                 val posRef = db.collection("users").document(uid).collection("positions").document()
                 val posSide = if (side == "BUY") "LONG" else "SHORT"
+                val effectiveSl = stopLoss ?: trailingStopPct?.let { pct ->
+                    if (posSide == "LONG") effectiveFillPrice * (1.0 - pct / 100.0)
+                    else effectiveFillPrice * (1.0 + pct / 100.0)
+                }
                 val posPayload = mapOf(
                     "userId" to uid,
                     "symbol" to symbol,
                     "assetClass" to assetClass.name,
                     "side" to posSide,
                     "quantity" to quantity,
-                    "entryPrice" to executionPrice,
+                    "entryPrice" to effectiveFillPrice,
                     "leverage" to leverage,
-                    "stopLoss" to stopLoss,
+                    "stopLoss" to effectiveSl,
                     "takeProfit" to takeProfit,
-                    "strategyName" to strategyName.take(64).ifBlank { "Manual" },
+                    "trailingStopPct" to trailingStopPct,
+                    "peakPrice" to if (trailingStopPct != null) effectiveFillPrice else null,
+                    "strategyName" to cleanStrategy,
                     "status" to "OPEN",
                     "createdAt" to FieldValue.serverTimestamp(),
                     "updatedAt" to FieldValue.serverTimestamp()
@@ -364,7 +398,8 @@ class TradingFirestoreRepository(
                 batch.update(
                     accountRef,
                     mapOf(
-                        "cashBalance" to (account.cashBalance - requiredMargin).coerceAtLeast(0.0),
+                        "cashBalance" to (account.cashBalance - requiredMargin - entryFeeUsd).coerceAtLeast(0.0),
+                        "realizedPnl" to (account.realizedPnl - entryFeeUsd),
                         "updatedAt" to FieldValue.serverTimestamp()
                     )
                 )
@@ -380,13 +415,22 @@ class TradingFirestoreRepository(
         }
     }
 
-    suspend fun closePosition(position: Position, currentPrice: Double): Result<Double> {
+    suspend fun closePosition(
+        position: Position,
+        currentPrice: Double,
+        closeReason: String = "MANUAL"
+    ): Result<Double> {
         var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/${position.id}"
         return try {
             val uid = requireUserId()
             require(position.id.isNotBlank()) { "Position ID missing" }
             require(position.status == "OPEN") { "Position already closed" }
             require(currentPrice > 0.0) { "Invalid close price" }
+            val safeReason = if (closeReason in setOf("MANUAL", "STOP_LOSS", "TAKE_PROFIT", "TRAILING_STOP")) {
+                closeReason
+            } else {
+                "MANUAL"
+            }
 
             val accountRef = db.collection("users").document(uid)
                 .collection("accounts").document(PRIMARY_ACCOUNT_ID)
@@ -400,9 +444,20 @@ class TradingFirestoreRepository(
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ) ?: throw IllegalStateException("Account missing")
 
-            val pnl = position.unrealizedPnl(currentPrice)
+            val spec = MarketCatalog.find(position.symbol)
+            val exitEstimate = ExecutionCostModel.estimateExitFill(
+                assetClass = AssetClass.fromRaw(position.assetClass),
+                positionSide = position.side,
+                closeReason = safeReason,
+                rawPrice = currentPrice,
+                quantity = position.quantity,
+                spreadBps = spec.defaultSpreadBps
+            )
+            val effectiveExitPrice = exitEstimate.fillPrice
+            val grossPnl = position.unrealizedPnl(effectiveExitPrice)
+            val netPnl = grossPnl - exitEstimate.feeUsd
             val marginReleased = position.marginUsedUsd()
-            val newCash = (account.cashBalance + marginReleased + pnl).coerceAtLeast(0.0)
+            val newCash = (account.cashBalance + marginReleased + netPnl).coerceAtLeast(0.0)
 
             val closeOrderRef = db.collection("users").document(uid).collection("orders").document()
             val closeSide = if (position.side == "LONG") "SELL" else "BUY"
@@ -411,12 +466,13 @@ class TradingFirestoreRepository(
                 "symbol" to position.symbol,
                 "assetClass" to position.assetClass,
                 "side" to closeSide,
-                "orderType" to "MARKET",
+                "orderType" to if (safeReason == "TAKE_PROFIT") "LIMIT" else "MARKET",
                 "quantity" to position.quantity,
-                "fillPrice" to currentPrice,
+                "fillPrice" to effectiveExitPrice,
+                "strategyName" to position.strategyName.take(64).ifBlank { "Manual" },
                 "leverage" to position.leverage,
                 "status" to "FILLED",
-                "source" to "MANUAL",
+                "source" to if (safeReason == "MANUAL") "MANUAL" else "BOT",
                 "createdAt" to FieldValue.serverTimestamp(),
                 "updatedAt" to FieldValue.serverTimestamp()
             )
@@ -426,8 +482,9 @@ class TradingFirestoreRepository(
                 posRef,
                 mapOf(
                     "status" to "CLOSED",
-                    "exitPrice" to currentPrice,
-                    "realizedPnl" to pnl,
+                    "exitPrice" to effectiveExitPrice,
+                    "realizedPnl" to netPnl,
+                    "closeReason" to safeReason,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -435,13 +492,142 @@ class TradingFirestoreRepository(
                 accountRef,
                 mapOf(
                     "cashBalance" to newCash,
-                    "realizedPnl" to (account.realizedPnl + pnl),
+                    "realizedPnl" to (account.realizedPnl + netPnl),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
             batch.set(closeOrderRef, closeOrderPayload)
             batch.commit().await()
-            Result.success(pnl)
+            Result.success(netPnl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePositionProtection(
+        position: Position,
+        stopLoss: Double?,
+        takeProfit: Double?,
+        trailingStopPct: Double?,
+        currentMarkPrice: Double?
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/${position.id}"
+        return try {
+            val uid = requireUserId()
+            require(position.id.isNotBlank() && position.status == "OPEN") { "Position must be OPEN" }
+            if (stopLoss != null) require(stopLoss > 0.0) { "Stop-Loss must be positive" }
+            if (takeProfit != null) require(takeProfit > 0.0) { "Take-Profit must be positive" }
+            if (trailingStopPct != null) require(trailingStopPct in 0.1..50.0) { "Trailing stop must be 0.1%–50%" }
+
+            val sideOrder = if (position.side == "LONG") "BUY" else "SELL"
+            val refPrice = currentMarkPrice?.takeIf { it > 0.0 } ?: position.entryPrice
+            validateSlTpDirection(side = sideOrder, refPrice = refPrice, stopLoss = stopLoss, takeProfit = takeProfit)
+
+            val posRef = db.collection("users").document(uid)
+                .collection("positions").document(position.id)
+            path = posRef.path
+
+            val peakAnchor = if (trailingStopPct != null) {
+                if (position.side == "LONG") maxOf(position.entryPrice, refPrice)
+                else minOf(position.entryPrice, refPrice)
+            } else null
+
+            val effectiveSl = stopLoss ?: trailingStopPct?.let { pct ->
+                if (position.side == "LONG") peakAnchor!! * (1.0 - pct / 100.0)
+                else peakAnchor!! * (1.0 + pct / 100.0)
+            }
+
+            val updates = mapOf<String, Any>(
+                "stopLoss" to (effectiveSl ?: FieldValue.delete()),
+                "takeProfit" to (takeProfit ?: FieldValue.delete()),
+                "trailingStopPct" to (trailingStopPct ?: FieldValue.delete()),
+                "peakPrice" to (peakAnchor ?: FieldValue.delete()),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+            posRef.update(updates).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun syncTrailingStopWatermark(
+        position: Position,
+        newPeakPrice: Double,
+        newStopLoss: Double
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/${position.id}"
+        return try {
+            val uid = requireUserId()
+            require(position.id.isNotBlank() && position.status == "OPEN")
+            require(newPeakPrice > 0.0 && newStopLoss > 0.0)
+            val posRef = db.collection("users").document(uid)
+                .collection("positions").document(position.id)
+            path = posRef.path
+            posRef.update(
+                mapOf(
+                    "peakPrice" to newPeakPrice,
+                    "stopLoss" to newStopLoss,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updatePendingOrder(
+        order: TradeOrder,
+        newLimitPrice: Double,
+        newQuantity: Double,
+        newStopLoss: Double?,
+        newTakeProfit: Double?
+    ): Result<Unit> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/orders/${order.id}"
+        return try {
+            val uid = requireUserId()
+            require(order.id.isNotBlank() && order.status == "PENDING") { "Order is no longer pending" }
+            require(newLimitPrice > 0.0) { "Trigger price must be positive" }
+            require(newQuantity > 0.0) { "Quantity must be positive" }
+            validateSlTpDirection(side = order.side, refPrice = newLimitPrice, stopLoss = newStopLoss, takeProfit = newTakeProfit)
+
+            val accountRef = db.collection("users").document(uid)
+                .collection("accounts").document(PRIMARY_ACCOUNT_ID)
+            val account = accountRef.get().await().toObject(
+                PaperAccount::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("Account missing")
+
+            val requiredMargin = (newQuantity * newLimitPrice) / order.leverage.coerceAtLeast(1.0)
+            if (requiredMargin > account.cashBalance) {
+                return Result.failure(
+                    IllegalStateException("Insufficient cash balance for updated order margin ($${String.format("%.2f", requiredMargin)})")
+                )
+            }
+
+            val orderRef = db.collection("users").document(uid)
+                .collection("orders").document(order.id)
+            path = orderRef.path
+            orderRef.update(
+                mapOf<String, Any>(
+                    "limitPrice" to newLimitPrice,
+                    "quantity" to newQuantity,
+                    "stopLoss" to (newStopLoss ?: FieldValue.delete()),
+                    "takeProfit" to (newTakeProfit ?: FieldValue.delete()),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            ).await()
+            Result.success(Unit)
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -486,42 +672,59 @@ class TradingFirestoreRepository(
                 DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
             ) ?: return Result.failure(IllegalStateException("Account missing"))
 
-            val requiredMargin = (order.quantity * fillPrice) / order.leverage.coerceAtLeast(1.0)
-            if (requiredMargin > account.cashBalance) {
-                return Result.failure(IllegalStateException("Insufficient cash to fill limit order"))
+            val spec = MarketCatalog.find(order.symbol)
+            val fillEstimate = ExecutionCostModel.estimateEntryFill(
+                assetClass = AssetClass.fromRaw(order.assetClass),
+                side = order.side,
+                orderType = order.orderType,
+                rawPrice = fillPrice,
+                quantity = order.quantity,
+                spreadBps = spec.defaultSpreadBps
+            )
+            val effectiveFillPrice = fillEstimate.fillPrice
+            val entryFeeUsd = fillEstimate.feeUsd
+
+            val requiredMargin = (order.quantity * effectiveFillPrice) / order.leverage.coerceAtLeast(1.0)
+            if (requiredMargin + entryFeeUsd > account.cashBalance) {
+                return Result.failure(IllegalStateException("Insufficient cash to fill ${order.orderType.lowercase()} order (incl. $${String.format("%.2f", entryFeeUsd)} fee)"))
             }
 
             val posRef = db.collection("users").document(uid).collection("positions").document()
             val posSide = if (order.side == "BUY") "LONG" else "SHORT"
+            val stratLabel = order.strategyName.take(64).ifBlank {
+                if (order.orderType == "STOP") "Stop Trigger" else "Limit Fill"
+            }
+            val posPayload = mapOf(
+                "userId" to uid,
+                "symbol" to order.symbol,
+                "assetClass" to order.assetClass,
+                "side" to posSide,
+                "quantity" to order.quantity,
+                "entryPrice" to effectiveFillPrice,
+                "leverage" to order.leverage,
+                "stopLoss" to order.stopLoss,
+                "takeProfit" to order.takeProfit,
+                "strategyName" to stratLabel,
+                "status" to "OPEN",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            ).filterValues { it != null }
+
             val batch = db.batch()
             batch.update(
                 orderRef,
                 mapOf(
                     "status" to "FILLED",
-                    "fillPrice" to fillPrice,
+                    "fillPrice" to effectiveFillPrice,
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
-            batch.set(
-                posRef,
-                mapOf(
-                    "userId" to uid,
-                    "symbol" to order.symbol,
-                    "assetClass" to order.assetClass,
-                    "side" to posSide,
-                    "quantity" to order.quantity,
-                    "entryPrice" to fillPrice,
-                    "leverage" to order.leverage,
-                    "strategyName" to "Limit Fill",
-                    "status" to "OPEN",
-                    "createdAt" to FieldValue.serverTimestamp(),
-                    "updatedAt" to FieldValue.serverTimestamp()
-                )
-            )
+            batch.set(posRef, posPayload)
             batch.update(
                 accountRef,
                 mapOf(
-                    "cashBalance" to (account.cashBalance - requiredMargin).coerceAtLeast(0.0),
+                    "cashBalance" to (account.cashBalance - requiredMargin - entryFeeUsd).coerceAtLeast(0.0),
+                    "realizedPnl" to (account.realizedPnl - entryFeeUsd),
                     "updatedAt" to FieldValue.serverTimestamp()
                 )
             )
@@ -532,6 +735,30 @@ class TradingFirestoreRepository(
         } catch (e: Exception) {
             handleFirestoreError(e, OperationType.UPDATE, path)
             Result.failure(e)
+        }
+    }
+
+    private fun validateSlTpDirection(
+        side: String,
+        refPrice: Double,
+        stopLoss: Double?,
+        takeProfit: Double?
+    ) {
+        if (stopLoss != null) {
+            require(stopLoss > 0.0) { "Stop-Loss must be positive" }
+            if (side == "BUY") {
+                require(stopLoss < refPrice) { "For BUY / LONG, Stop-Loss must be below trigger/entry price" }
+            } else {
+                require(stopLoss > refPrice) { "For SELL / SHORT, Stop-Loss must be above trigger/entry price" }
+            }
+        }
+        if (takeProfit != null) {
+            require(takeProfit > 0.0) { "Take-Profit must be positive" }
+            if (side == "BUY") {
+                require(takeProfit > refPrice) { "For BUY / LONG, Take-Profit must be above trigger/entry price" }
+            } else {
+                require(takeProfit < refPrice) { "For SELL / SHORT, Take-Profit must be below trigger/entry price" }
+            }
         }
     }
 

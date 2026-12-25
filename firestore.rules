@@ -32,7 +32,7 @@ service cloud.firestore {
     }
 
     function isValidEngine(v) {
-      return v is string && v in ['NAUTILUS', 'FREQTRADE', 'JESSE', 'QLIB', 'BACKTESTING_PY'];
+      return v is string && v in ['NAUTILUS', 'FREQTRADE', 'JESSE', 'QLIB', 'BACKTESTING_PY', 'OB_RETEST'];
     }
 
     function isValidVote(v) {
@@ -59,14 +59,17 @@ service cloud.firestore {
              data.quantity is number && data.quantity > 0 &&
              data.entryPrice is number && data.entryPrice > 0 &&
              data.leverage is number && data.leverage >= 1 && data.leverage <= 20 &&
-             (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0)) &&
-             (!('takeProfit' in data) || (data.takeProfit is number && data.takeProfit > 0)) &&
-             data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 64 &&
-             data.status is string && data.status in ['OPEN', 'CLOSED'] &&
-             (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0)) &&
-             (!('realizedPnl' in data) || data.realizedPnl is number) &&
-             data.createdAt is timestamp && data.createdAt <= request.time &&
-             data.updatedAt is timestamp && data.updatedAt <= request.time;
+      (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0)) &&
+      (!('takeProfit' in data) || (data.takeProfit is number && data.takeProfit > 0)) &&
+      (!('trailingStopPct' in data) || (data.trailingStopPct is number && data.trailingStopPct >= 0.1 && data.trailingStopPct <= 50)) &&
+      (!('peakPrice' in data) || (data.peakPrice is number && data.peakPrice > 0)) &&
+      data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 64 &&
+      data.status is string && data.status in ['OPEN', 'CLOSED'] &&
+      (!('exitPrice' in data) || (data.exitPrice is number && data.exitPrice > 0)) &&
+      (!('realizedPnl' in data) || data.realizedPnl is number) &&
+      (!('closeReason' in data) || (data.closeReason is string && data.closeReason in ['MANUAL', 'STOP_LOSS', 'TAKE_PROFIT', 'TRAILING_STOP'])) &&
+      data.createdAt is timestamp && data.createdAt <= request.time &&
+      data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
     function isValidOrder(data, userId) {
@@ -78,6 +81,9 @@ service cloud.firestore {
              data.quantity is number && data.quantity > 0 &&
              (!('limitPrice' in data) || (data.limitPrice is number && data.limitPrice > 0)) &&
              (!('fillPrice' in data) || (data.fillPrice is number && data.fillPrice > 0)) &&
+             (!('stopLoss' in data) || (data.stopLoss is number && data.stopLoss > 0)) &&
+             (!('takeProfit' in data) || (data.takeProfit is number && data.takeProfit > 0)) &&
+             (!('strategyName' in data) || (data.strategyName is string && data.strategyName.size() >= 1 && data.strategyName.size() <= 64)) &&
              data.leverage is number && data.leverage >= 1 && data.leverage <= 20 &&
              data.status is string && data.status in ['PENDING', 'FILLED', 'CANCELLED'] &&
              data.source is string && data.source in ['MANUAL', 'AI_AGENT', 'BOT'] &&
@@ -130,7 +136,7 @@ service cloud.firestore {
       return data.userId is string && data.userId == userId &&
              data.symbol is string && data.symbol.size() >= 1 && data.symbol.size() <= 24 &&
              isValidAssetClass(data.assetClass) &&
-             data.timeframe is string && data.timeframe in ['1m', '5m', '10m', '15m'] &&
+             data.timeframe is string && data.timeframe in ['1m', '5m', '10m', '15m', '1h', '4h', '1d'] &&
              data.signal is string && data.signal in ['BUY', 'SELL', 'NEUTRAL'] &&
              data.confidencePct is int && data.confidencePct >= 0 && data.confidencePct <= 100 &&
              data.confluenceCount is int && data.confluenceCount >= 0 && data.confluenceCount <= 11 &&
@@ -187,7 +193,7 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(positionId) &&
                          incoming().keys().hasAll(['userId', 'symbol', 'assetClass', 'side', 'quantity', 'entryPrice', 'leverage', 'strategyName', 'status', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'symbol', 'assetClass', 'side', 'quantity', 'entryPrice', 'leverage', 'stopLoss', 'takeProfit', 'strategyName', 'status', 'exitPrice', 'realizedPnl', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'symbol', 'assetClass', 'side', 'quantity', 'entryPrice', 'leverage', 'stopLoss', 'takeProfit', 'trailingStopPct', 'peakPrice', 'strategyName', 'status', 'exitPrice', 'realizedPnl', 'closeReason', 'createdAt', 'updatedAt']) &&
                          incoming().status == 'OPEN' &&
                          isValidPosition(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(positionId) &&
@@ -195,7 +201,7 @@ service cloud.firestore {
                          existing().status == 'OPEN' &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'realizedPnl', 'stopLoss', 'takeProfit', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'realizedPnl', 'closeReason', 'stopLoss', 'takeProfit', 'trailingStopPct', 'peakPrice', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(positionId);
       }
 
@@ -204,14 +210,14 @@ service cloud.firestore {
         allow list: if isOwner(userId);
         allow create: if isOwner(userId) && isValidId(orderId) &&
                          incoming().keys().hasAll(['userId', 'symbol', 'assetClass', 'side', 'orderType', 'quantity', 'leverage', 'status', 'source', 'createdAt', 'updatedAt']) &&
-                         incoming().keys().hasOnly(['userId', 'symbol', 'assetClass', 'side', 'orderType', 'quantity', 'limitPrice', 'fillPrice', 'leverage', 'status', 'source', 'createdAt', 'updatedAt']) &&
+                         incoming().keys().hasOnly(['userId', 'symbol', 'assetClass', 'side', 'orderType', 'quantity', 'limitPrice', 'fillPrice', 'stopLoss', 'takeProfit', 'strategyName', 'leverage', 'status', 'source', 'createdAt', 'updatedAt']) &&
                          isValidOrder(incoming(), userId);
         allow update: if isOwner(userId) && isValidId(orderId) &&
                          isValidOrder(incoming(), userId) &&
                          existing().status == 'PENDING' &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fillPrice', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'fillPrice', 'limitPrice', 'quantity', 'stopLoss', 'takeProfit', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(orderId);
       }
 

@@ -135,12 +135,41 @@ test("Positions enforce schema, OPEN creation, terminal CLOSED lock, and no @Doc
     })
   );
 
-  // Close position succeeds
+  // Update SL/TP and Trailing Stop while OPEN succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("positions").doc("pos_1").update({
+      stopLoss: 93800.0,
+      takeProfit: 98500.0,
+      trailingStopPct: 1.5,
+      peakPrice: 95400.0,
+      updatedAt: new Date(Date.now() - 1000),
+    })
+  );
+
+  // Reject out-of-range trailingStopPct or invalid closeReason
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("positions").doc("pos_1").update({
+      trailingStopPct: 80.0,
+      updatedAt: new Date(Date.now() - 800),
+    })
+  );
+  await assertFails(
+    aliceDb.collection("users").doc(ALICE_UID).collection("positions").doc("pos_1").update({
+      status: "CLOSED",
+      exitPrice: 98500.0,
+      realizedPnl: 875.0,
+      closeReason: "INVALID_REASON",
+      updatedAt: new Date(Date.now() - 700),
+    })
+  );
+
+  // Close position with TAKE_PROFIT closeReason succeeds
   await assertSucceeds(
     aliceDb.collection("users").doc(ALICE_UID).collection("positions").doc("pos_1").update({
       status: "CLOSED",
       exitPrice: 96500.0,
       realizedPnl: 375.0,
+      closeReason: "TAKE_PROFIT",
       updatedAt: new Date(Date.now() - 500),
     })
   );
@@ -167,11 +196,25 @@ test("Orders, Strategies, and Backtests enforce validation and user isolation", 
       orderType: "LIMIT",
       quantity: 10000.0,
       limitPrice: 1.052,
+      stopLoss: 1.048,
+      takeProfit: 1.061,
+      strategyName: "Manual Limit",
       leverage: 5.0,
       status: "PENDING",
       source: "MANUAL",
       createdAt: now,
       updatedAt: now,
+    })
+  );
+
+  // Modifying PENDING limit price, quantity, SL, and TP succeeds
+  await assertSucceeds(
+    aliceDb.collection("users").doc(ALICE_UID).collection("orders").doc("ord_1").update({
+      limitPrice: 1.051,
+      quantity: 12000.0,
+      stopLoss: 1.047,
+      takeProfit: 1.062,
+      updatedAt: new Date(Date.now() - 800),
     })
   );
 

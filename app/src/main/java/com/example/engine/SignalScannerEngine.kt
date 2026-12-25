@@ -1,6 +1,7 @@
 package com.example.engine
 
 import com.example.data.MarketDataRepository
+import com.example.model.AssetClass
 import com.example.model.Candle
 import com.example.model.CandleSignalMarker
 import com.example.model.IndicatorSnapshot
@@ -114,6 +115,18 @@ class SignalScannerEngine(
         val indicators = marketRepo.computeIndicators(candles)
         val atr = max(indicators.atr14, candles.last().close * 0.001)
         val spreadBps = spec.defaultSpreadBps.toDouble()
+        // Realistic round-trip execution cost: quoted spread + slippage + exchange/broker fee
+        val slippageBps = when (spec.assetClass) {
+            AssetClass.CRYPTO -> 3.0
+            AssetClass.FOREX -> 1.0
+            AssetClass.STOCKS -> 1.5
+        }
+        val commissionBps = when (spec.assetClass) {
+            AssetClass.CRYPTO -> 8.0 // ~4 bps maker/taker avg per leg
+            AssetClass.FOREX -> 0.5
+            AssetClass.STOCKS -> 1.0
+        }
+        val roundTripCostFrac = (spreadBps + slippageBps + commissionBps) / 10_000.0
 
         data class CalibratedResult(
             val minVotes: Int,
@@ -127,7 +140,6 @@ class SignalScannerEngine(
             val equityCurve: List<Double>
         )
 
-        val candidates = mutableListOf<CalibratedResult>()
         val configs = listOf(
             Triple(7, 2.2, 0.9),
             Triple(6, 2.0, 0.85),
@@ -137,42 +149,89 @@ class SignalScannerEngine(
             Triple(4, 1.5, 1.5)
         )
 
+        // Strict chronological split to prevent look-ahead overfitting:
+        // Calibrate on first 65% (in-sample), report metrics on final 35% (out-of-sample).
+        val useOutOfSampleSplit = candles.size >= 60
+        val splitIdx = if (useOutOfSampleSplit) (candles.size * 0.65).toInt().coerceIn(32, candles.size - 16) else candles.lastIndex
+
+        val inSampleCandidates = mutableListOf<CalibratedResult>()
         for ((minVotes, slMult, tpMult) in configs) {
-            val sim = simulateConfluenceBacktest(
+            val trainSim = simulateConfluenceBacktest(
                 candles = candles,
                 indicators = indicators,
-                atr = atr,
                 minVotes = minVotes,
                 slMult = slMult,
                 tpMult = tpMult,
-                spreadBps = spreadBps
+                spreadBps = spreadBps,
+                roundTripCostFrac = roundTripCostFrac,
+                startBar = 24,
+                endBarExclusive = splitIdx
             )
-            if (sim.totalTrades >= 3) {
-                candidates.add(
+            if (trainSim.totalTrades >= 2) {
+                inSampleCandidates.add(
                     CalibratedResult(
                         minVotes = minVotes,
                         slMult = slMult,
                         tpMult = tpMult,
-                        winRate = sim.winRatePct,
-                        totalTrades = sim.totalTrades,
-                        wins = sim.wins,
-                        sharpe = sim.sharpe,
-                        profitFactor = sim.profitFactor,
-                        equityCurve = sim.equityCurve
+                        winRate = trainSim.winRatePct,
+                        totalTrades = trainSim.totalTrades,
+                        wins = trainSim.wins,
+                        sharpe = trainSim.sharpe,
+                        profitFactor = trainSim.profitFactor,
+                        equityCurve = trainSim.equityCurve
                     )
                 )
             }
         }
 
-        val best = candidates
+        val chosenParams = inSampleCandidates
             .sortedWith(
                 compareByDescending<CalibratedResult> { it.winRate >= targetAccuracyPct }
-                    .thenByDescending { it.winRate }
                     .thenByDescending { it.sharpe }
+                    .thenByDescending { it.winRate }
             )
             .firstOrNull()
-            ?: run {
-                val fallback = simulateConfluenceBacktest(candles, indicators, atr, 4, 2.0, 1.0, spreadBps)
+
+        val best: CalibratedResult = if (chosenParams != null && useOutOfSampleSplit) {
+            val oosSim = simulateConfluenceBacktest(
+                candles = candles,
+                indicators = indicators,
+                minVotes = chosenParams.minVotes,
+                slMult = chosenParams.slMult,
+                tpMult = chosenParams.tpMult,
+                spreadBps = spreadBps,
+                roundTripCostFrac = roundTripCostFrac,
+                startBar = splitIdx,
+                endBarExclusive = candles.size - 1
+            )
+            if (oosSim.totalTrades >= 2) {
+                CalibratedResult(
+                    minVotes = chosenParams.minVotes,
+                    slMult = chosenParams.slMult,
+                    tpMult = chosenParams.tpMult,
+                    winRate = oosSim.winRatePct,
+                    totalTrades = oosSim.totalTrades,
+                    wins = oosSim.wins,
+                    sharpe = oosSim.sharpe,
+                    profitFactor = oosSim.profitFactor,
+                    equityCurve = oosSim.equityCurve
+                )
+            } else {
+                chosenParams
+            }
+        } else {
+            chosenParams ?: run {
+                val fallback = simulateConfluenceBacktest(
+                    candles = candles,
+                    indicators = indicators,
+                    minVotes = 4,
+                    slMult = 2.0,
+                    tpMult = 1.0,
+                    spreadBps = spreadBps,
+                    roundTripCostFrac = roundTripCostFrac,
+                    startBar = 24,
+                    endBarExclusive = candles.size - 1
+                )
                 CalibratedResult(
                     minVotes = 4,
                     slMult = 2.0,
@@ -185,6 +244,7 @@ class SignalScannerEngine(
                     equityCurve = fallback.equityCurve
                 )
             }
+        }
 
         // Evaluate latest candle across all 11 GitHub repo engines + Forex Factory News Impact
         val lastIdx = candles.lastIndex
@@ -660,14 +720,32 @@ class SignalScannerEngine(
         val equityCurve: List<Double>
     )
 
+    private fun causalAtrAt(candles: List<Candle>, barIdx: Int, period: Int = 14): Double {
+        val end = barIdx.coerceIn(1, candles.lastIndex)
+        val start = max(1, end - period + 1)
+        var trSum = 0.0
+        var count = 0
+        for (k in start..end) {
+            val prevClose = candles[k - 1].close
+            val c = candles[k]
+            val tr = max(c.high - c.low, max(abs(c.high - prevClose), abs(c.low - prevClose)))
+            trSum += tr
+            count++
+        }
+        val raw = if (count > 0) trSum / count else 0.0
+        return max(raw, candles[end].close * 0.0008)
+    }
+
     private fun simulateConfluenceBacktest(
         candles: List<Candle>,
         indicators: IndicatorSnapshot,
-        atr: Double,
         minVotes: Int,
         slMult: Double,
         tpMult: Double,
-        spreadBps: Double
+        spreadBps: Double,
+        roundTripCostFrac: Double,
+        startBar: Int = 24,
+        endBarExclusive: Int = candles.size - 1
     ): SimOutput {
         var equity = 100_000.0
         val equityCurve = mutableListOf(equity)
@@ -676,16 +754,17 @@ class SignalScannerEngine(
         var total = 0
         var grossProfit = 0.0
         var grossLoss = 0.0
-        val feeFrac = 0.0002
 
-        var i = 24
-        while (i < candles.size - 2) {
+        val safeEnd = min(endBarExclusive, candles.size - 2)
+        var i = startBar.coerceAtLeast(24)
+        while (i < safeEnd) {
             val votes = evaluateBarVotes(i, candles, indicators, NewsImpactLevel.CALM, spreadBps)
             val (sig, _) = votes.consensusSignal(minVotes)
             if (sig == "BUY" || sig == "SELL") {
                 val entry = candles[i].close
-                val slDist = atr * slMult
-                val tpDist = atr * tpMult
+                val localAtr = causalAtrAt(candles, i)
+                val slDist = localAtr * slMult
+                val tpDist = localAtr * tpMult
                 var exitPrice = candles[minOf(i + 6, candles.lastIndex)].close
                 var exitIdx = minOf(i + 6, candles.lastIndex)
 
@@ -717,7 +796,7 @@ class SignalScannerEngine(
                 }
 
                 val rawRet = if (sig == "BUY") (exitPrice - entry) / entry else (entry - exitPrice) / entry
-                val netRet = rawRet - feeFrac
+                val netRet = rawRet - roundTripCostFrac
                 val pnlUsd = equity * 0.15 * netRet
                 equity += pnlUsd
                 equityCurve.add(equity)

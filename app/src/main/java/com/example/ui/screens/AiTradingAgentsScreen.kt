@@ -3,6 +3,8 @@ package com.example.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -48,20 +50,25 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.data.MarketCatalog
 import com.example.model.AgentAnalysisReport
 import com.example.ui.AiTaskState
 import com.example.ui.TerminalUiState
 import com.example.ui.components.formatPrice
 import com.example.ui.theme.BearishCrimson
+import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.ObsidianBorder
 import com.example.ui.theme.ObsidianCard
 import com.example.ui.theme.ObsidianSurface
 import com.example.ui.theme.ObsidianVoid
+import com.example.ui.theme.PlusJakartaFontFamily
 import com.example.ui.theme.QuantGold
 import com.example.ui.theme.SignalCyan
 import com.example.ui.theme.SignalEmerald
+import com.example.ui.theme.SpaceGroteskFontFamily
 import com.example.ui.theme.TextMuted
 import java.util.Locale
 
@@ -98,21 +105,41 @@ fun AiTradingAgentsScreen(
                 ) {
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Filled.AutoAwesome,
-                            contentDescription = null,
-                            tint = SignalCyan
-                        )
-                        Column {
+                        Surface(
+                            color = SignalCyan.copy(alpha = 0.14f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SignalCyan.copy(alpha = 0.3f)),
+                            modifier = Modifier.size(38.dp)
+                        ) {
+                            Box(contentAlignment = Alignment.Center) {
+                                Icon(
+                                    imageVector = Icons.Filled.AutoAwesome,
+                                    contentDescription = null,
+                                    tint = SignalCyan,
+                                    modifier = Modifier.size(20.dp)
+                                )
+                            }
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                             Text(
-                                text = "TradingAgents & AI Hedge Fund Desk",
-                                style = MaterialTheme.typography.titleLarge
+                                text = "TradingAgents & Hedge Fund Desk",
+                                style = MaterialTheme.typography.titleLarge.copy(
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontSize = 17.sp,
+                                    lineHeight = 22.sp,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
-                                text = "Active Target: ${uiState.selectedSymbol} (${uiState.selectedTimeframe.label}) • RSI ${String.format(Locale.US, "%.1f", uiState.indicators.latestRsi)}",
-                                style = MaterialTheme.typography.labelMedium,
+                                text = "${uiState.selectedSymbol} (${uiState.selectedTimeframe.label}) • RSI ${String.format(Locale.US, "%.1f", uiState.indicators.latestRsi)}",
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontFeatureSettings = "tnum"
+                                ),
                                 color = SignalEmerald
                             )
                         }
@@ -247,15 +274,36 @@ fun AiTradingAgentsScreen(
                                 )
                             }
 
-                            // Price Targets Grid
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                TargetBox("ENTRY", formatPrice(report.suggestedEntry, spec.priceDecimals), SignalCyan, Modifier.weight(1f))
-                                TargetBox("STOP-LOSS", formatPrice(report.suggestedStopLoss, spec.priceDecimals), BearishCrimson, Modifier.weight(1f))
-                                TargetBox("TAKE-PROFIT", formatPrice(report.suggestedTakeProfit, spec.priceDecimals), SignalEmerald, Modifier.weight(1f))
-                                TargetBox("KELLY SIZE", "${String.format(Locale.US, "%.1f", report.kellyAllocationPct)}%", QuantGold, Modifier.weight(1f))
+                            // Adaptive Price Targets Grid (2x2 on phones, 4-up on wide screens)
+                            BoxWithConstraints(modifier = Modifier.fillMaxWidth()) {
+                                if (maxWidth >= 460.dp) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        TargetBox("ENTRY", formatPrice(report.suggestedEntry, spec.priceDecimals), SignalCyan, Modifier.weight(1f))
+                                        TargetBox("STOP-LOSS", formatPrice(report.suggestedStopLoss, spec.priceDecimals), BearishCrimson, Modifier.weight(1f))
+                                        TargetBox("TAKE-PROFIT", formatPrice(report.suggestedTakeProfit, spec.priceDecimals), SignalEmerald, Modifier.weight(1f))
+                                        TargetBox("KELLY SIZE", "${String.format(Locale.US, "%.1f", report.kellyAllocationPct)}%", QuantGold, Modifier.weight(1f))
+                                    }
+                                } else {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            TargetBox("ENTRY", formatPrice(report.suggestedEntry, spec.priceDecimals), SignalCyan, Modifier.weight(1f))
+                                            TargetBox("STOP-LOSS", formatPrice(report.suggestedStopLoss, spec.priceDecimals), BearishCrimson, Modifier.weight(1f))
+                                        }
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                                        ) {
+                                            TargetBox("TAKE-PROFIT", formatPrice(report.suggestedTakeProfit, spec.priceDecimals), SignalEmerald, Modifier.weight(1f))
+                                            TargetBox("KELLY SIZE", "${String.format(Locale.US, "%.1f", report.kellyAllocationPct)}%", QuantGold, Modifier.weight(1f))
+                                        }
+                                    }
+                                }
                             }
 
                             Text(
@@ -465,11 +513,31 @@ private fun TargetBox(
         modifier = modifier
     ) {
         Column(
-            modifier = Modifier.padding(8.dp),
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 9.dp),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            Text(label, style = MaterialTheme.typography.labelSmall, color = TextMuted)
-            Text(value, style = MaterialTheme.typography.labelMedium, color = accent, fontWeight = FontWeight.Bold)
+            Text(
+                text = label,
+                style = MaterialTheme.typography.labelSmall.copy(
+                    fontFamily = PlusJakartaFontFamily,
+                    fontSize = 10.sp,
+                    letterSpacing = 0.5.sp
+                ),
+                color = TextMuted,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = value,
+                style = MaterialTheme.typography.titleSmall.copy(
+                    fontFamily = SpaceGroteskFontFamily,
+                    fontFeatureSettings = "tnum",
+                    fontWeight = FontWeight.Bold
+                ),
+                color = accent,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
         }
     }
 }

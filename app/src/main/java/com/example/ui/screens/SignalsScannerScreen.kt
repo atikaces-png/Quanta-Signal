@@ -40,6 +40,7 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -57,6 +58,7 @@ import com.example.model.ScannerProgress
 import com.example.model.SignalScanRecord
 import com.example.model.Timeframe
 import com.example.ui.TerminalUiState
+import com.example.ui.components.ForexFactoryCalendarSheet
 import com.example.ui.components.SignalResultGraphicalCard
 import com.example.ui.components.formatPrice
 import com.example.ui.theme.BearishCrimson
@@ -93,6 +95,7 @@ fun SignalsScannerScreen(
 ) {
     var selectedTfFilter by remember { mutableStateOf<Timeframe?>(null) }
     var historyFilter by remember { mutableStateOf(HistoryFilter.ALL) }
+    var showFfCalendarSheet by remember { mutableStateOf(false) }
 
     val targetTimeframes = remember(selectedTfFilter) {
         if (selectedTfFilter == null) Timeframe.signalTimeframes else listOf(selectedTfFilter!!)
@@ -149,7 +152,7 @@ fun SignalsScannerScreen(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = "1m–15m • AI-Trader • Trading-Bot • xtechnical • ML-Forex • Time Machine • Forex Factory",
+                                text = "1m–1d • AI-Trader • Trading-Bot • xtechnical • ML-Forex • Time Machine • Forex Factory",
                                 style = MaterialTheme.typography.bodySmall,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant
                             )
@@ -165,7 +168,7 @@ fun SignalsScannerScreen(
                         FilterChip(
                             selected = selectedTfFilter == null,
                             onClick = { selectedTfFilter = null },
-                            label = { Text("All (1m–15m)") },
+                            label = { Text("All (1m–1d)") },
                             colors = FilterChipDefaults.filterChipColors(
                                 selectedContainerColor = SignalEmerald.copy(alpha = 0.18f),
                                 selectedLabelColor = SignalEmerald
@@ -270,16 +273,21 @@ fun SignalsScannerScreen(
                             fontWeight = FontWeight.Bold
                         )
                     }
-                    IconButton(
-                        onClick = onRefreshNews,
-                        modifier = Modifier.size(36.dp)
-                    ) {
-                        Icon(
-                            imageVector = Icons.Filled.Refresh,
-                            contentDescription = "Refresh Forex Factory calendar",
-                            tint = SignalCyan,
-                            modifier = Modifier.size(18.dp)
-                        )
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        TextButton(
+                            onClick = { showFfCalendarSheet = true },
+                            modifier = Modifier.testTag("signals_open_ff_calendar_button")
+                        ) {
+                            Text("Calendar", color = QuantGold)
+                        }
+                        IconButton(onClick = onRefreshNews) {
+                            Icon(
+                                imageVector = Icons.Filled.Refresh,
+                                contentDescription = "Refresh Forex Factory calendar",
+                                tint = SignalCyan,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
                     }
                 }
 
@@ -544,5 +552,15 @@ fun SignalsScannerScreen(
                 }
             }
         }
+    }
+
+    if (showFfCalendarSheet) {
+        ForexFactoryCalendarSheet(
+            events = uiState.economicEvents,
+            feedStatus = uiState.newsFeedStatus,
+            activeSpec = MarketCatalog.find(uiState.selectedSymbol),
+            onRefresh = onRefreshNews,
+            onDismiss = { showFfCalendarSheet = false }
+        )
     }
 }

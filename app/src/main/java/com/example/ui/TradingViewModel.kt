@@ -8,6 +8,7 @@ import com.example.data.ForexFactoryRepository
 import com.example.data.MarketCatalog
 import com.example.data.MarketDataRepository
 import com.example.data.TradingFirestoreRepository
+import com.example.engine.OrderBlockEngine
 import com.example.engine.QuantBacktestEngine
 import com.example.engine.RiskAnalyticsEngine
 import com.example.engine.SignalScannerEngine
@@ -22,7 +23,13 @@ import com.example.model.EconomicNewsEvent
 import com.example.model.IndicatorSnapshot
 import com.example.model.InstrumentSpec
 import com.example.model.MarketQuote
+import com.example.model.OrderBlockGrade
+import com.example.model.OrderBlockScanHit
+import com.example.model.OrderBlockSnapshot
+import com.example.model.OrderBlockStatus
+import com.example.model.OrderBlockType
 import com.example.model.OrderBookLevel
+import com.example.model.OrderBookSnapshot
 import com.example.model.PairNewsContext
 import com.example.model.PaperAccount
 import com.example.model.PortfolioRiskMetrics
@@ -32,6 +39,14 @@ import com.example.model.SignalScanRecord
 import com.example.model.StrategyEngine
 import com.example.model.Timeframe
 import com.example.model.TradeOrder
+import com.example.notifications.AlertHistoryItem
+import com.example.notifications.AlertHistoryType
+import com.example.notifications.AlertPreferences
+import com.example.notifications.AlertsRepository
+import com.example.notifications.PriceAlertCondition
+import com.example.notifications.PriceAlertRule
+import com.example.notifications.TradeNotificationManager
+import com.example.ui.components.formatPrice
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
@@ -60,6 +75,21 @@ sealed interface AiTaskState<out T> {
     data class Error(val message: String) : AiTaskState<Nothing>
 }
 
+data class BotSignalAlert(
+    val id: String,
+    val strategyId: String,
+    val strategyName: String,
+    val engineBadge: String,
+    val symbol: String,
+    val timeframe: String,
+    val side: String, // "BUY" or "SELL"
+    val triggerPrice: Double,
+    val stopLoss: Double,
+    val takeProfit: Double,
+    val riskPerTradePct: Double,
+    val detectedAtMs: Long = System.currentTimeMillis()
+)
+
 data class TerminalUiState(
     val selectedAssetFilter: AssetClass? = null,
     val selectedSymbol: String = "BTC/USDT",
@@ -69,10 +99,23 @@ data class TerminalUiState(
     val indicators: IndicatorSnapshot = IndicatorSnapshot(),
     val bids: List<OrderBookLevel> = emptyList(),
     val asks: List<OrderBookLevel> = emptyList(),
+    val orderBookSnapshot: OrderBookSnapshot = OrderBookSnapshot(),
     val isChartLoading: Boolean = true,
     val showEmaOverlay: Boolean = true,
     val showBollingerOverlay: Boolean = false,
     val showVolumeOverlay: Boolean = true,
+    val showOrderBlocksOverlay: Boolean = true,
+    val showFvgOverlay: Boolean = true,
+    val showLiquidityOverlay: Boolean = true,
+    val showEquilibriumOverlay: Boolean = true,
+    val showSignalsOverlay: Boolean = true,
+    val showKillzonesOverlay: Boolean = true,
+    val orderBlockSnapshot: OrderBlockSnapshot? = null,
+    val htfObSnapshots: Map<Timeframe, OrderBlockSnapshot> = emptyMap(),
+    val isHtfObLoading: Boolean = false,
+    val obScannerResults: List<OrderBlockScanHit> = emptyList(),
+    val isScanningOrderBlocks: Boolean = false,
+    val obScanProgress: String = "",
     val signalMarkers: List<CandleSignalMarker> = emptyList(),
     val economicEvents: List<EconomicNewsEvent> = emptyList(),
     val newsFeedStatus: String = "Syncing Forex Factory...",
@@ -91,7 +134,9 @@ class TradingViewModel(
     private val backtestEngine: QuantBacktestEngine,
     val currentUserId: String,
     private val signalScannerEngine: SignalScannerEngine = SignalScannerEngine(marketRepo),
-    private val forexFactoryRepo: ForexFactoryRepository = ForexFactoryRepository()
+    private val forexFactoryRepo: ForexFactoryRepository = ForexFactoryRepository(),
+    private val notificationManager: TradeNotificationManager? = null,
+    private val alertsRepository: AlertsRepository? = null
 ) : ViewModel() {
 
     private val _uiState = MutableStateFlow(TerminalUiState())
@@ -117,6 +162,27 @@ class TradingViewModel(
 
     private val _candleCache = MutableStateFlow<Map<String, List<Candle>>>(emptyMap())
     private val _equitySeries = MutableStateFlow<List<Double>>(emptyList())
+
+    private val _alertPrefs = MutableStateFlow(notificationManager?.loadPreferences() ?: AlertPreferences())
+    val alertPrefs: StateFlow<AlertPreferences> = _alertPrefs.asStateFlow()
+
+    private val _pendingBotAlerts = MutableStateFlow<List<BotSignalAlert>>(emptyList())
+    val pendingBotAlerts: StateFlow<List<BotSignalAlert>> = _pendingBotAlerts.asStateFlow()
+
+    private val _priceAlerts = MutableStateFlow(alertsRepository?.loadPriceAlerts() ?: emptyList())
+    val priceAlerts: StateFlow<List<PriceAlertRule>> = _priceAlerts.asStateFlow()
+
+    private val _alertHistory = MutableStateFlow(alertsRepository?.loadAlertHistory() ?: emptyList())
+    val alertHistory: StateFlow<List<AlertHistoryItem>> = _alertHistory.asStateFlow()
+
+    private val _favoriteSymbols = MutableStateFlow(
+        alertsRepository?.loadFavoriteSymbols() ?: AlertsRepository.DEFAULT_FAVORITES
+    )
+    val favoriteSymbols: StateFlow<Set<String>> = _favoriteSymbols.asStateFlow()
+
+    private val lastBotAlertKeyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastSmcAlertKeyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val lastBotScanRunMs = java.util.concurrent.atomic.AtomicLong(0L)
 
     val accountState: StateFlow<PaperAccount> = firestoreRepo.observeAccount(currentUserId)
         .catch { error ->
@@ -196,7 +262,9 @@ class TradingViewModel(
     )
 
     private var tickerStreamJob: Job? = null
-    private var lastBotEvalMs: Long = 0L
+    private var orderBookStreamJob: Job? = null
+    private val lastSymbolTriggerCheckMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
+    private val inFlightTriggerIds = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     init {
         viewModelScope.launch {
@@ -251,6 +319,132 @@ class TradingViewModel(
         _uiState.update { it.copy(showVolumeOverlay = !it.showVolumeOverlay) }
     }
 
+    fun toggleOrderBlocksOverlay() {
+        _uiState.update { it.copy(showOrderBlocksOverlay = !it.showOrderBlocksOverlay) }
+    }
+
+    fun toggleFvgOverlay() {
+        _uiState.update { it.copy(showFvgOverlay = !it.showFvgOverlay) }
+    }
+
+    fun toggleLiquidityOverlay() {
+        _uiState.update { it.copy(showLiquidityOverlay = !it.showLiquidityOverlay) }
+    }
+
+    fun toggleEquilibriumOverlay() {
+        _uiState.update { it.copy(showEquilibriumOverlay = !it.showEquilibriumOverlay) }
+    }
+
+    fun toggleSignalsOverlay() {
+        _uiState.update { it.copy(showSignalsOverlay = !it.showSignalsOverlay) }
+    }
+
+    fun toggleKillzonesOverlay() {
+        _uiState.update { it.copy(showKillzonesOverlay = !it.showKillzonesOverlay) }
+    }
+
+    fun scanOrderBlocksUniverse(
+        pairsScope: List<InstrumentSpec> = MarketCatalog.allCurrencyAndCryptoPairs,
+        scanAllTimeframes: Boolean = false
+    ) {
+        if (_uiState.value.isScanningOrderBlocks) return
+        val targetTimeframes = if (scanAllTimeframes) {
+            Timeframe.signalTimeframes // 1m, 5m, 10m, 15m, 1h, 4h, 1d
+        } else {
+            listOf(_uiState.value.selectedTimeframe)
+        }
+        val tasks = pairsScope.flatMap { spec -> targetTimeframes.map { tf -> spec to tf } }
+        if (tasks.isEmpty()) return
+
+        viewModelScope.launch {
+            _uiState.update {
+                it.copy(
+                    isScanningOrderBlocks = true,
+                    obScanProgress = if (scanAllTimeframes) "Scanning 1m→1d (0/${tasks.size})..." else "Scanning ${targetTimeframes.first().label.uppercase()}..."
+                )
+            }
+            try {
+                val hits = mutableListOf<OrderBlockScanHit>()
+                var completed = 0
+                for (chunk in tasks.chunked(4)) {
+                    val chunkHits = coroutineScope {
+                        chunk.map { (spec, tf) ->
+                            async {
+                                try {
+                                    val cached = if (
+                                        spec.symbol == _uiState.value.selectedSymbol &&
+                                        tf == _uiState.value.selectedTimeframe &&
+                                        _uiState.value.candles.size >= 30
+                                    ) {
+                                        _uiState.value.candles
+                                    } else {
+                                        val feed = marketRepo.fetchCandlesAndQuote(spec, tf)
+                                        _candleCache.update { it + (spec.symbol to feed.candles) }
+                                        feed.candles
+                                    }
+                                    val spot = _uiState.value.quotes[spec.symbol]?.price ?: cached.lastOrNull()?.close
+                                    val snap = OrderBlockEngine.analyze(spec, tf.label, cached, spot)
+                                    OrderBlockEngine.toScanHit(spec, snap)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (e: Exception) {
+                                    Log.w(TAG, "OB scan skipped for ${spec.symbol} ${tf.label}: ${e.message}")
+                                    null
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                    completed += chunk.size
+                    hits.addAll(chunkHits.filterNotNull())
+                    val lastHit = chunkHits.filterNotNull().lastOrNull()
+                    _uiState.update {
+                        it.copy(
+                            obScanProgress = if (lastHit != null) {
+                                "${lastHit.symbol} ${lastHit.timeframeLabel.uppercase()} ($completed/${tasks.size})"
+                            } else {
+                                "Scanning ($completed/${tasks.size})..."
+                            }
+                        )
+                    }
+                }
+                val ranked = hits.sortedWith(
+                    compareByDescending<OrderBlockScanHit> { it.topOrderBlock.status == OrderBlockStatus.UNMITIGATED }
+                        .thenByDescending { it.topOrderBlock.scorePct }
+                        .thenBy { abs(it.topOrderBlock.distancePct) }
+                )
+                val scopeDesc = if (scanAllTimeframes) "1m–1d" else targetTimeframes.first().label.uppercase()
+                _uiState.update {
+                    it.copy(
+                        obScannerResults = ranked,
+                        isScanningOrderBlocks = false,
+                        obScanProgress = "",
+                        statusBanner = if (ranked.isNotEmpty()) {
+                            "OB Scanner ranked ${ranked.size} active setups ($scopeDesc)"
+                        } else {
+                            "No active Order Blocks found across $scopeDesc."
+                        }
+                    )
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.e(TAG, "OB universe scan failed", e)
+                _uiState.update {
+                    it.copy(
+                        isScanningOrderBlocks = false,
+                        obScanProgress = "",
+                        errorMessage = e.localizedMessage ?: "Order Block scan failed"
+                    )
+                }
+            }
+        }
+    }
+
+    fun scanOrderBlocksCurrentPairAllTimeframes() {
+        val spec = MarketCatalog.find(_uiState.value.selectedSymbol)
+        scanOrderBlocksUniverse(pairsScope = listOf(spec), scanAllTimeframes = true)
+    }
+
     fun clearBanner() {
         _uiState.update { it.copy(statusBanner = null, errorMessage = null) }
     }
@@ -265,10 +459,197 @@ class TradingViewModel(
                     state.copy(quotes = merged)
                 }
                 recordLiveEquitySample()
+                evaluateAllOpenTriggers()
+                evaluateAllPriceAlerts()
+                evaluateActiveBotSignals()
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
                 Log.w(TAG, "Quote refresh warning: ${e.message}")
+            }
+        }
+    }
+
+    fun setExecutionAlertsEnabled(enabled: Boolean) {
+        notificationManager?.setExecutionAlertsEnabled(enabled)
+        _alertPrefs.update { it.copy(executionAlertsEnabled = enabled) }
+    }
+
+    fun setBotSignalAlertsEnabled(enabled: Boolean) {
+        notificationManager?.setBotSignalAlertsEnabled(enabled)
+        _alertPrefs.update { it.copy(botSignalAlertsEnabled = enabled) }
+    }
+
+    fun setObRetestAlertsEnabled(enabled: Boolean) {
+        notificationManager?.setObRetestAlertsEnabled(enabled)
+        _alertPrefs.update { it.copy(obRetestAlertsEnabled = enabled) }
+    }
+
+    fun setLiquiditySweepAlertsEnabled(enabled: Boolean) {
+        notificationManager?.setLiquiditySweepAlertsEnabled(enabled)
+        _alertPrefs.update { it.copy(liquiditySweepAlertsEnabled = enabled) }
+    }
+
+    fun confirmBotSignalAlert(alert: BotSignalAlert) {
+        val spec = MarketCatalog.find(alert.symbol)
+        val spotPrice = _uiState.value.quotes[spec.symbol]?.price?.takeIf { it > 0.0 }
+            ?: alert.triggerPrice.coerceAtLeast(0.0001)
+        val equity = riskMetricsState.value.totalEquityUsd.coerceAtLeast(1000.0)
+        val riskPct = alert.riskPerTradePct.coerceIn(0.5, 15.0)
+        val notionalUsd = (equity * (riskPct / 100.0) * 2.0).coerceIn(250.0, equity * 0.30)
+        val quantity = notionalUsd / spotPrice
+
+        _pendingBotAlerts.update { list -> list.filterNot { it.id == alert.id } }
+        submitPaperOrder(
+            symbol = spec.symbol,
+            side = alert.side,
+            orderType = "MARKET",
+            quantity = quantity,
+            limitPrice = null,
+            leverage = 1.0,
+            stopLoss = alert.stopLoss.takeIf { it > 0.0 },
+            takeProfit = alert.takeProfit.takeIf { it > 0.0 },
+            strategyName = alert.strategyName,
+            source = "BOT"
+        )
+    }
+
+    fun dismissBotSignalAlert(alertId: String) {
+        _pendingBotAlerts.update { list -> list.filterNot { it.id == alertId } }
+    }
+
+    fun toggleFavoriteSymbol(symbol: String) {
+        _favoriteSymbols.update { current ->
+            val next = if (symbol in current) current - symbol else current + symbol
+            alertsRepository?.saveFavoriteSymbols(next)
+            next
+        }
+    }
+
+    fun addPriceAlert(
+        symbol: String,
+        condition: PriceAlertCondition,
+        targetPrice: Double,
+        note: String = ""
+    ) {
+        if (targetPrice <= 0.0) return
+        val spec = MarketCatalog.find(symbol)
+        val rule = PriceAlertRule(
+            symbol = spec.symbol,
+            condition = condition,
+            targetPrice = targetPrice,
+            note = note.trim()
+        )
+        _priceAlerts.update { current ->
+            val next = (listOf(rule) + current).take(50)
+            alertsRepository?.savePriceAlerts(next)
+            next
+        }
+        val priceStr = formatPrice(targetPrice, spec.priceDecimals)
+        _uiState.update {
+            it.copy(statusBanner = "Price alert armed: ${spec.symbol} ${condition.shortLabel} $priceStr")
+        }
+    }
+
+    fun togglePriceAlert(alertId: String, enabled: Boolean) {
+        _priceAlerts.update { current ->
+            val next = current.map { rule ->
+                if (rule.id == alertId) {
+                    rule.copy(enabled = enabled, triggeredAtMs = if (enabled) null else rule.triggeredAtMs)
+                } else rule
+            }
+            alertsRepository?.savePriceAlerts(next)
+            next
+        }
+    }
+
+    fun deletePriceAlert(alertId: String) {
+        _priceAlerts.update { current ->
+            val next = current.filterNot { it.id == alertId }
+            alertsRepository?.savePriceAlerts(next)
+            next
+        }
+    }
+
+    fun clearAlertHistory() {
+        _alertHistory.value = emptyList()
+        alertsRepository?.saveAlertHistory(emptyList())
+    }
+
+    private fun appendAlertHistory(
+        type: AlertHistoryType,
+        symbol: String,
+        title: String,
+        detail: String
+    ) {
+        val entry = AlertHistoryItem(
+            type = type,
+            symbol = symbol,
+            title = title,
+            detail = detail,
+            timestampMs = System.currentTimeMillis()
+        )
+        _alertHistory.update { current ->
+            val next = (listOf(entry) + current).take(100)
+            alertsRepository?.saveAlertHistory(next)
+            next
+        }
+    }
+
+    private fun evaluateAllPriceAlerts() {
+        val quotesMap = _uiState.value.quotes
+        val activeSymbols = _priceAlerts.value.filter { it.enabled }.map { it.symbol }.toSet()
+        for (sym in activeSymbols) {
+            val price = quotesMap[sym]?.price ?: continue
+            if (price > 0.0) {
+                evaluatePriceAlertsForSymbol(sym, price)
+            }
+        }
+    }
+
+    private fun evaluatePriceAlertsForSymbol(symbol: String, livePrice: Double) {
+        if (livePrice <= 0.0) return
+        val triggeredRules = mutableListOf<PriceAlertRule>()
+        val now = System.currentTimeMillis()
+        _priceAlerts.update { current ->
+            var changed = false
+            val updated = current.map { rule ->
+                if (!rule.enabled || rule.symbol != symbol) {
+                    rule
+                } else {
+                    val crossed = when (rule.condition) {
+                        PriceAlertCondition.ABOVE -> livePrice >= rule.targetPrice
+                        PriceAlertCondition.BELOW -> livePrice <= rule.targetPrice
+                    }
+                    if (crossed) {
+                        changed = true
+                        triggeredRules.add(rule)
+                        rule.copy(enabled = false, triggeredAtMs = now)
+                    } else rule
+                }
+            }
+            if (changed) {
+                alertsRepository?.savePriceAlerts(updated)
+                updated
+            } else current
+        }
+
+        if (triggeredRules.isNotEmpty()) {
+            val spec = MarketCatalog.find(symbol)
+            val liveStr = formatPrice(livePrice, spec.priceDecimals)
+            triggeredRules.forEach { rule ->
+                val targetStr = formatPrice(rule.targetPrice, spec.priceDecimals)
+                val noteSuffix = if (rule.note.isNotBlank()) " • ${rule.note}" else ""
+                val title = "Price Alert • ${rule.symbol} ${rule.condition.shortLabel} $targetStr"
+                val detail = "Spot reached $liveStr$noteSuffix"
+                _uiState.update { it.copy(statusBanner = "$title (now $liveStr)") }
+                notificationManager?.notifyPriceAlert(title = title, body = detail)
+                appendAlertHistory(
+                    type = AlertHistoryType.PRICE_ALERT,
+                    symbol = rule.symbol,
+                    title = title,
+                    detail = detail
+                )
             }
         }
     }
@@ -285,13 +666,20 @@ class TradingViewModel(
         viewModelScope.launch {
             try {
                 val feed = marketRepo.fetchCandlesAndQuote(spec, timeframe)
-                val (bids, asks) = marketRepo.buildSimulatedOrderBook(
-                    midPrice = feed.quote.price,
+                val depthSnapshot = marketRepo.fetchRealTimeOrderBook(
+                    spec = spec,
+                    fallbackMidPrice = feed.quote.price,
                     atr = feed.indicators.atr14,
                     spreadBps = feed.quote.spreadBps
                 )
                 val markers = signalScannerEngine.computeChartSignalMarkers(feed.candles, feed.indicators)
                 val pairNews = forexFactoryRepo.evaluatePairNewsImpact(spec, _uiState.value.economicEvents)
+                val obSnapshot = OrderBlockEngine.analyze(
+                    spec = spec,
+                    timeframeLabel = timeframe.label,
+                    candles = feed.candles,
+                    livePrice = feed.quote.price
+                )
                 val liveSummary = signalScannerEngine.evaluateAndBacktestPair(
                     userId = currentUserId,
                     spec = spec,
@@ -307,8 +695,10 @@ class TradingViewModel(
                         quotes = updatedQuotes,
                         candles = feed.candles,
                         indicators = feed.indicators,
-                        bids = bids,
-                        asks = asks,
+                        bids = depthSnapshot.bids,
+                        asks = depthSnapshot.asks,
+                        orderBookSnapshot = depthSnapshot,
+                        orderBlockSnapshot = obSnapshot,
                         signalMarkers = markers,
                         activePairNews = pairNews,
                         latestChartScanSummary = liveSummary,
@@ -317,7 +707,10 @@ class TradingViewModel(
                 }
                 recordLiveEquitySample()
                 startRealtimeTicker(spec.symbol)
+                startOrderBookStream(spec.symbol)
                 evaluateAutomatedTriggers(spec.symbol, feed.quote.price)
+                evaluateSmcAlertsForSnapshot(spec.symbol, obSnapshot)
+                fetchHtfOrderBlockBias(spec, timeframe, obSnapshot, feed.quote.price)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -327,6 +720,115 @@ class TradingViewModel(
                         isChartLoading = false,
                         errorMessage = "Market feed error: ${e.localizedMessage ?: "unavailable"}"
                     )
+                }
+            }
+        }
+    }
+
+    private fun fetchHtfOrderBlockBias(
+        spec: InstrumentSpec,
+        activeTimeframe: Timeframe,
+        activeObSnapshot: OrderBlockSnapshot,
+        livePrice: Double
+    ) {
+        viewModelScope.launch {
+            _uiState.update { it.copy(isHtfObLoading = true) }
+            try {
+                val results = mutableMapOf<Timeframe, OrderBlockSnapshot>()
+                coroutineScope {
+                    Timeframe.htfBiasTimeframes.map { htf ->
+                        async {
+                            val snap = if (htf == activeTimeframe) {
+                                activeObSnapshot
+                            } else {
+                                try {
+                                    val feed = marketRepo.fetchCandlesAndQuote(spec, htf)
+                                    OrderBlockEngine.analyze(spec, htf.label, feed.candles, livePrice)
+                                } catch (e: CancellationException) {
+                                    throw e
+                                } catch (_: Exception) {
+                                    null
+                                }
+                            }
+                            if (snap != null) htf to snap else null
+                        }
+                    }.awaitAll().filterNotNull().forEach { (tf, snap) ->
+                        results[tf] = snap
+                    }
+                }
+                _uiState.update { state ->
+                    if (state.selectedSymbol == spec.symbol) {
+                        state.copy(htfObSnapshots = results, isHtfObLoading = false)
+                    } else state
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                _uiState.update { it.copy(isHtfObLoading = false) }
+            }
+        }
+    }
+
+    fun refreshOrderBookNow() {
+        val sym = _uiState.value.selectedSymbol
+        val spec = MarketCatalog.find(sym)
+        viewModelScope.launch {
+            try {
+                val cur = _uiState.value
+                val refPrice = cur.quotes[spec.symbol]?.price ?: cur.candles.lastOrNull()?.close ?: 0.0
+                val spreadBps = cur.quotes[spec.symbol]?.spreadBps ?: spec.defaultSpreadBps
+                val snapshot = marketRepo.fetchRealTimeOrderBook(
+                    spec = spec,
+                    fallbackMidPrice = refPrice,
+                    atr = cur.indicators.atr14,
+                    spreadBps = spreadBps
+                )
+                _uiState.update { state ->
+                    if (state.selectedSymbol == spec.symbol) {
+                        state.copy(
+                            bids = snapshot.bids,
+                            asks = snapshot.asks,
+                            orderBookSnapshot = snapshot
+                        )
+                    } else state
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                Log.w(TAG, "Order book refresh error for $sym: ${e.message}")
+            }
+        }
+    }
+
+    private fun startOrderBookStream(symbol: String) {
+        orderBookStreamJob?.cancel()
+        val spec = MarketCatalog.find(symbol)
+        orderBookStreamJob = viewModelScope.launch {
+            while (isActive) {
+                delay(2_500L)
+                try {
+                    val cur = _uiState.value
+                    if (cur.selectedSymbol != spec.symbol) break
+                    val refPrice = cur.quotes[spec.symbol]?.price ?: cur.candles.lastOrNull()?.close ?: 0.0
+                    val spreadBps = cur.quotes[spec.symbol]?.spreadBps ?: spec.defaultSpreadBps
+                    val snapshot = marketRepo.fetchRealTimeOrderBook(
+                        spec = spec,
+                        fallbackMidPrice = refPrice,
+                        atr = cur.indicators.atr14,
+                        spreadBps = spreadBps
+                    )
+                    _uiState.update { state ->
+                        if (state.selectedSymbol == spec.symbol && snapshot.bids.isNotEmpty()) {
+                            state.copy(
+                                bids = snapshot.bids,
+                                asks = snapshot.asks,
+                                orderBookSnapshot = snapshot
+                            )
+                        } else state
+                    }
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
                 }
             }
         }
@@ -360,6 +862,12 @@ class TradingViewModel(
                         )
                         val markers = signalScannerEngine.computeChartSignalMarkers(feed.candles, feed.indicators)
                         val pairNews = forexFactoryRepo.evaluatePairNewsImpact(spec, _uiState.value.economicEvents)
+                        val obSnapshot = OrderBlockEngine.analyze(
+                            spec = spec,
+                            timeframeLabel = cur.selectedTimeframe.label,
+                            candles = feed.candles,
+                            livePrice = feed.quote.price
+                        )
                         _candleCache.update { it + (spec.symbol to feed.candles) }
                         _uiState.update { state ->
                             val updatedQuotes = state.quotes.toMutableMap()
@@ -370,12 +878,14 @@ class TradingViewModel(
                                 indicators = feed.indicators,
                                 bids = bids,
                                 asks = asks,
+                                orderBlockSnapshot = obSnapshot,
                                 signalMarkers = markers,
                                 activePairNews = pairNews
                             )
                         }
                         recordLiveEquitySample()
                         evaluateAutomatedTriggers(spec.symbol, feed.quote.price)
+                        evaluateSmcAlertsForSnapshot(spec.symbol, obSnapshot)
                     } catch (e: CancellationException) {
                         throw e
                     } catch (_: Exception) {
@@ -386,6 +896,7 @@ class TradingViewModel(
     }
 
     private fun applyLiveTick(symbol: String, livePrice: Double) {
+        var refreshedObSnapshot: OrderBlockSnapshot? = null
         _uiState.update { state ->
             val currentQuote = state.quotes[symbol] ?: return@update state
             val updatedQuote = currentQuote.copy(
@@ -407,19 +918,115 @@ class TradingViewModel(
                 state.candles.dropLast(1) + updatedLast
             } else state.candles
 
-            val (bids, asks) = if (state.selectedSymbol == symbol) {
-                marketRepo.buildSimulatedOrderBook(livePrice, state.indicators.atr14, updatedQuote.spreadBps)
-            } else state.bids to state.asks
+            val keepLiveExchangeDepth = state.orderBookSnapshot.isLiveExchangeBook &&
+                state.orderBookSnapshot.symbol == symbol &&
+                (System.currentTimeMillis() - state.orderBookSnapshot.lastUpdatedMs) < 4_500L
+
+            val updatedSnapshot = if (state.selectedSymbol == symbol && !keepLiveExchangeDepth) {
+                marketRepo.buildOrderBookSnapshotFromLadder(
+                    symbol = symbol,
+                    midPrice = livePrice,
+                    atr = state.indicators.atr14,
+                    spreadBps = updatedQuote.spreadBps,
+                    feedSource = if (updatedQuote.isLiveFeed) "LIVE ECN L2" else "SIMULATED L2",
+                    isLiveExchangeBook = updatedQuote.isLiveFeed
+                )
+            } else {
+                state.orderBookSnapshot
+            }
+
+            val updatedObSnapshot = if (state.selectedSymbol == symbol && state.orderBlockSnapshot != null) {
+                OrderBlockEngine.refreshLiveDistances(state.orderBlockSnapshot, livePrice).also {
+                    refreshedObSnapshot = it
+                }
+            } else {
+                state.orderBlockSnapshot
+            }
+            val updatedHtfSnapshots = if (state.selectedSymbol == symbol && state.htfObSnapshots.isNotEmpty()) {
+                state.htfObSnapshots.mapValues { (_, snap) ->
+                    OrderBlockEngine.refreshLiveDistances(snap, livePrice)
+                }
+            } else {
+                state.htfObSnapshots
+            }
 
             state.copy(
                 quotes = updatedQuotes,
                 candles = updatedCandles,
-                bids = bids,
-                asks = asks
+                bids = if (state.selectedSymbol == symbol) updatedSnapshot.bids else state.bids,
+                asks = if (state.selectedSymbol == symbol) updatedSnapshot.asks else state.asks,
+                orderBookSnapshot = updatedSnapshot,
+                orderBlockSnapshot = updatedObSnapshot,
+                htfObSnapshots = updatedHtfSnapshots
             )
         }
         recordLiveEquitySample()
         evaluateAutomatedTriggers(symbol, livePrice)
+        evaluatePriceAlertsForSymbol(symbol, livePrice)
+        refreshedObSnapshot?.let { evaluateSmcAlertsForSnapshot(symbol, it) }
+    }
+
+    private fun evaluateSmcAlertsForSnapshot(symbol: String, snapshot: OrderBlockSnapshot) {
+        val prefs = _alertPrefs.value
+        val spot = snapshot.currentPrice
+        if (spot <= 0.0) return
+        val now = System.currentTimeMillis()
+        val decimals = snapshot.priceDecimals
+
+        if (prefs.obRetestAlertsEnabled && snapshot.orderBlocks.isNotEmpty()) {
+            val retestedOb = snapshot.orderBlocks.firstOrNull { ob ->
+                ob.isActive &&
+                    (ob.grade == OrderBlockGrade.A_PLUS || ob.grade == OrderBlockGrade.A) &&
+                    if (ob.type == OrderBlockType.BULLISH) {
+                        spot >= ob.zoneLow && spot <= ob.zoneHigh * 1.002
+                    } else {
+                        spot >= ob.zoneLow * 0.998 && spot <= ob.zoneHigh
+                    }
+            }
+            if (retestedOb != null) {
+                val key = "ob_${symbol}_${snapshot.timeframeLabel}_${retestedOb.id}"
+                val lastAt = lastSmcAlertKeyMs[key] ?: 0L
+                if (now - lastAt >= 15L * 60_000L) {
+                    lastSmcAlertKeyMs[key] = now
+                    val sideLabel = if (retestedOb.type == OrderBlockType.BULLISH) "Bullish" else "Bearish"
+                    val title = "${retestedOb.grade.label} $sideLabel OB Retest • $symbol"
+                    val detail = "${snapshot.timeframeLabel} @ ${formatPrice(spot, decimals)} inside ${formatPrice(retestedOb.zoneLow, decimals)}–${formatPrice(retestedOb.zoneHigh, decimals)} (${retestedOb.status.label})"
+                    notificationManager?.notifySmcAlert(title = title, body = detail, isSweep = false)
+                    appendAlertHistory(
+                        type = AlertHistoryType.SMC_OB,
+                        symbol = symbol,
+                        title = title,
+                        detail = detail
+                    )
+                    _uiState.update { it.copy(statusBanner = title) }
+                }
+            }
+        }
+
+        if (prefs.liquiditySweepAlertsEnabled && snapshot.liquidityPools.isNotEmpty() && snapshot.closedCandleCount > 0) {
+            val recentSweep = snapshot.liquidityPools.firstOrNull { pool ->
+                pool.swept &&
+                    pool.sweptCandleIndex != null &&
+                    pool.sweptCandleIndex >= snapshot.closedCandleCount - 3
+            }
+            if (recentSweep != null) {
+                val key = "sweep_${symbol}_${snapshot.timeframeLabel}_${recentSweep.id}"
+                val lastAt = lastSmcAlertKeyMs[key] ?: 0L
+                if (now - lastAt >= 30L * 60_000L) {
+                    lastSmcAlertKeyMs[key] = now
+                    val title = "${recentSweep.type.shortLabel} Liquidity Sweep • $symbol"
+                    val detail = "${snapshot.timeframeLabel} swept ${formatPrice(recentSweep.price, decimals)} (${recentSweep.touches}x touches) • Spot ${formatPrice(spot, decimals)}"
+                    notificationManager?.notifySmcAlert(title = title, body = detail, isSweep = true)
+                    appendAlertHistory(
+                        type = AlertHistoryType.SMC_SWEEP,
+                        symbol = symbol,
+                        title = title,
+                        detail = detail
+                    )
+                    _uiState.update { it.copy(statusBanner = title) }
+                }
+            }
+        }
     }
 
     private fun recordLiveEquitySample() {
@@ -446,44 +1053,217 @@ class TradingViewModel(
         }
     }
 
-    private fun evaluateAutomatedTriggers(symbol: String, livePrice: Double) {
-        val now = System.currentTimeMillis()
-        if (now - lastBotEvalMs < 10_000L) return
-        lastBotEvalMs = now
+    private fun evaluateAllOpenTriggers() {
+        val quotesMap = _uiState.value.quotes
+        val activeSymbols = buildSet {
+            ordersState.value.filter { it.status == "PENDING" }.forEach { add(it.symbol) }
+            positionsState.value.filter { it.status == "OPEN" }.forEach { add(it.symbol) }
+        }
+        for (sym in activeSymbols) {
+            val livePrice = quotesMap[sym]?.price ?: continue
+            if (livePrice > 0.0) {
+                evaluateAutomatedTriggers(sym, livePrice)
+            }
+        }
+    }
 
+    private fun evaluateAutomatedTriggers(symbol: String, livePrice: Double) {
+        if (livePrice <= 0.0) return
+        val now = System.currentTimeMillis()
+        val prev = lastSymbolTriggerCheckMs[symbol] ?: 0L
+        if (now - prev < 1_500L) return
+        lastSymbolTriggerCheckMs[symbol] = now
+
+        val spec = MarketCatalog.find(symbol)
         viewModelScope.launch {
-            // 1. Auto-fill triggered limit orders
+            // 1. Auto-fill triggered PENDING LIMIT & STOP entry orders
             for (order in ordersState.value) {
-                if (order.status == "PENDING" && order.symbol == symbol && order.limitPrice != null) {
-                    val triggered = (order.side == "BUY" && livePrice <= order.limitPrice) ||
-                        (order.side == "SELL" && livePrice >= order.limitPrice)
-                    if (triggered) {
-                        firestoreRepo.fillPendingOrder(order, livePrice)
+                val triggerPrice = order.limitPrice ?: continue
+                if (order.status != "PENDING" || order.symbol != symbol) continue
+                val triggered = when (order.orderType) {
+                    "STOP" -> (order.side == "BUY" && livePrice >= triggerPrice) ||
+                        (order.side == "SELL" && livePrice <= triggerPrice)
+                    else -> (order.side == "BUY" && livePrice <= triggerPrice) ||
+                        (order.side == "SELL" && livePrice >= triggerPrice)
+                }
+                if (triggered) {
+                    val lockKey = "ord_${order.id}"
+                    if (inFlightTriggerIds.add(lockKey)) {
+                        try {
+                            firestoreRepo.fillPendingOrder(order, livePrice).onSuccess {
+                                val priceStr = formatPrice(livePrice, spec.priceDecimals)
+                                val msg = "${order.orderType} ${order.side} filled for ${order.symbol} @ $priceStr"
+                                _uiState.update { it.copy(statusBanner = msg) }
+                                val title = "${order.orderType} ${order.side} Filled • ${order.symbol}"
+                                val body = "Executed qty ${String.format("%.4f", order.quantity)} @ $priceStr"
+                                notificationManager?.notifyOrderExecution(title = title, body = body)
+                                appendAlertHistory(
+                                    type = AlertHistoryType.ORDER_FILL,
+                                    symbol = order.symbol,
+                                    title = title,
+                                    detail = body
+                                )
+                            }
+                        } finally {
+                            inFlightTriggerIds.remove(lockKey)
+                        }
                     }
                 }
             }
 
-            // 2. Auto-trigger Stop-Loss / Take-Profit on open positions
+            // 2. Trailing Stop Ratcheting + Automated Stop-Loss / Take-Profit exits
             for (pos in positionsState.value) {
-                if (pos.status == "OPEN" && pos.symbol == symbol) {
-                    val hitSl = pos.stopLoss != null && (
-                        (pos.side == "LONG" && livePrice <= pos.stopLoss) ||
-                            (pos.side == "SHORT" && livePrice >= pos.stopLoss)
-                        )
-                    val hitTp = pos.takeProfit != null && (
-                        (pos.side == "LONG" && livePrice >= pos.takeProfit) ||
-                            (pos.side == "SHORT" && livePrice <= pos.takeProfit)
-                        )
-                    if (hitSl || hitTp) {
-                        firestoreRepo.closePosition(pos, livePrice).onSuccess { pnl ->
-                            val tag = if (hitTp) "Take-Profit" else "Stop-Loss"
-                            _uiState.update {
-                                it.copy(
-                                    statusBanner = "$tag triggered on ${pos.symbol}: ${RiskAnalyticsEngine.formatSignedCurrency(pnl)}"
-                                )
+                if (pos.status != "OPEN" || pos.symbol != symbol) continue
+
+                var effectiveStopLoss = pos.stopLoss
+                val trailPct = pos.trailingStopPct
+                if (trailPct != null && trailPct > 0.0) {
+                    val currentPeak = pos.peakPrice ?: pos.entryPrice
+                    val isNewPeak = if (pos.side == "LONG") livePrice > currentPeak else livePrice < currentPeak
+                    if (isNewPeak) {
+                        val ratchetedSl = if (pos.side == "LONG") {
+                            livePrice * (1.0 - trailPct / 100.0)
+                        } else {
+                            livePrice * (1.0 + trailPct / 100.0)
+                        }
+                        val tightensStop = effectiveStopLoss == null ||
+                            (pos.side == "LONG" && ratchetedSl > effectiveStopLoss) ||
+                            (pos.side == "SHORT" && ratchetedSl < effectiveStopLoss)
+                        if (tightensStop) {
+                            effectiveStopLoss = ratchetedSl
+                            val trailLock = "trail_${pos.id}"
+                            if (inFlightTriggerIds.add(trailLock)) {
+                                try {
+                                    firestoreRepo.syncTrailingStopWatermark(pos, livePrice, ratchetedSl)
+                                } finally {
+                                    inFlightTriggerIds.remove(trailLock)
+                                }
                             }
                         }
                     }
+                }
+
+                val hitSl = effectiveStopLoss != null && (
+                    (pos.side == "LONG" && livePrice <= effectiveStopLoss) ||
+                        (pos.side == "SHORT" && livePrice >= effectiveStopLoss)
+                    )
+                val hitTp = pos.takeProfit != null && (
+                    (pos.side == "LONG" && livePrice >= pos.takeProfit) ||
+                        (pos.side == "SHORT" && livePrice <= pos.takeProfit)
+                    )
+                if (hitSl || hitTp) {
+                    val reason = when {
+                        hitTp -> "TAKE_PROFIT"
+                        trailPct != null -> "TRAILING_STOP"
+                        else -> "STOP_LOSS"
+                    }
+                    val lockKey = "pos_${pos.id}"
+                    if (inFlightTriggerIds.add(lockKey)) {
+                        try {
+                            firestoreRepo.closePosition(pos, livePrice, closeReason = reason).onSuccess { pnl ->
+                                val tag = when (reason) {
+                                    "TAKE_PROFIT" -> "Take-Profit"
+                                    "TRAILING_STOP" -> "Trailing Stop"
+                                    else -> "Stop-Loss"
+                                }
+                                val pnlStr = RiskAnalyticsEngine.formatSignedCurrency(pnl)
+                                val exitStr = formatPrice(livePrice, spec.priceDecimals)
+                                _uiState.update {
+                                    it.copy(
+                                        statusBanner = "$tag triggered on ${pos.symbol}: $pnlStr"
+                                    )
+                                }
+                                val title = "$tag Triggered • ${pos.symbol}"
+                                val body = "${pos.side} closed @ $exitStr ($pnlStr net)"
+                                notificationManager?.notifyOrderExecution(title = title, body = body)
+                                appendAlertHistory(
+                                    type = AlertHistoryType.ORDER_EXIT,
+                                    symbol = pos.symbol,
+                                    title = title,
+                                    detail = body
+                                )
+                            }
+                        } finally {
+                            inFlightTriggerIds.remove(lockKey)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private fun evaluateActiveBotSignals() {
+        val activeBots = strategiesState.value.filter { it.active }
+        if (activeBots.isEmpty()) return
+        val now = System.currentTimeMillis()
+        val lastRun = lastBotScanRunMs.get()
+        if (now - lastRun < 30_000L) return
+        if (!lastBotScanRunMs.compareAndSet(lastRun, now)) return
+
+        viewModelScope.launch {
+            for (bot in activeBots) {
+                try {
+                    val spec = MarketCatalog.find(bot.symbol)
+                    val tf = Timeframe.fromLabel(bot.timeframe)
+                    val candles = _candleCache.value[spec.symbol]?.takeIf { it.size >= 30 }
+                        ?: marketRepo.fetchCandlesAndQuote(spec, tf).candles.also { fetched ->
+                            _candleCache.update { it + (spec.symbol to fetched) }
+                        }
+                    val signalSide = backtestEngine.evaluateLatestEntrySignal(bot, candles) ?: continue
+                    val orderSide = if (signalSide == "LONG") "BUY" else "SELL"
+                    val cooldownKey = "${bot.id}_$orderSide"
+                    val lastFired = lastBotAlertKeyMs[cooldownKey] ?: 0L
+                    // 5-minute cooldown per bot + direction so alerts never spam
+                    if (now - lastFired < 5 * 60_000L) continue
+                    lastBotAlertKeyMs[cooldownKey] = now
+
+                    val price = _uiState.value.quotes[spec.symbol]?.price?.takeIf { it > 0.0 }
+                        ?: candles.lastOrNull()?.close ?: continue
+                    val sl = if (orderSide == "BUY") {
+                        price * (1.0 - bot.stopLossPct / 100.0)
+                    } else {
+                        price * (1.0 + bot.stopLossPct / 100.0)
+                    }
+                    val tp = if (orderSide == "BUY") {
+                        price * (1.0 + bot.takeProfitPct / 100.0)
+                    } else {
+                        price * (1.0 - bot.takeProfitPct / 100.0)
+                    }
+                    val engineBadge = StrategyEngine.fromRaw(bot.engine).badge
+                    val alert = BotSignalAlert(
+                        id = "${bot.id}_$now",
+                        strategyId = bot.id,
+                        strategyName = bot.name,
+                        engineBadge = engineBadge,
+                        symbol = spec.symbol,
+                        timeframe = bot.timeframe,
+                        side = orderSide,
+                        triggerPrice = price,
+                        stopLoss = sl,
+                        takeProfit = tp,
+                        riskPerTradePct = bot.riskPerTradePct,
+                        detectedAtMs = now
+                    )
+                    _pendingBotAlerts.update { existing ->
+                        (listOf(alert) + existing.filterNot { it.strategyId == bot.id && it.side == orderSide }).take(8)
+                    }
+                    val priceStr = formatPrice(price, spec.priceDecimals)
+                    _uiState.update {
+                        it.copy(statusBanner = "Bot Alert: ${bot.name} → $orderSide ${spec.symbol} @ $priceStr (tap to confirm)")
+                    }
+                    val title = "Bot Signal • $orderSide ${spec.symbol}"
+                    val body = "${bot.name} ($engineBadge) triggered @ $priceStr. Open QuantSignal to confirm."
+                    notificationManager?.notifyBotSignal(title = title, body = body)
+                    appendAlertHistory(
+                        type = AlertHistoryType.BOT_SIGNAL,
+                        symbol = spec.symbol,
+                        title = title,
+                        detail = body
+                    )
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Exception) {
+                    Log.w(TAG, "Bot alert eval skipped for ${bot.name}: ${e.message}")
                 }
             }
         }
@@ -499,7 +1279,8 @@ class TradingViewModel(
         stopLoss: Double?,
         takeProfit: Double?,
         strategyName: String = "Manual",
-        source: String = "MANUAL"
+        source: String = "MANUAL",
+        trailingStopPct: Double? = null
     ) {
         val spec = MarketCatalog.find(symbol)
         val spotPrice = _uiState.value.quotes[spec.symbol]?.price
@@ -523,7 +1304,8 @@ class TradingViewModel(
                 stopLoss = stopLoss,
                 takeProfit = takeProfit,
                 strategyName = strategyName,
-                source = source
+                source = source,
+                trailingStopPct = trailingStopPct
             ).onSuccess {
                 _uiState.update {
                     it.copy(statusBanner = "$orderType $side order submitted for ${spec.symbol}")
@@ -536,10 +1318,62 @@ class TradingViewModel(
         }
     }
 
+    fun updatePositionProtection(
+        position: Position,
+        stopLoss: Double?,
+        takeProfit: Double?,
+        trailingStopPct: Double?
+    ) {
+        val markPrice = _uiState.value.quotes[position.symbol]?.price ?: position.entryPrice
+        viewModelScope.launch {
+            firestoreRepo.updatePositionProtection(
+                position = position,
+                stopLoss = stopLoss,
+                takeProfit = takeProfit,
+                trailingStopPct = trailingStopPct,
+                currentMarkPrice = markPrice
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(statusBanner = "Updated SL/TP protection for ${position.symbol}")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.localizedMessage ?: "Failed to update SL/TP")
+                }
+            }
+        }
+    }
+
+    fun updatePendingOrder(
+        order: TradeOrder,
+        newLimitPrice: Double,
+        newQuantity: Double,
+        newStopLoss: Double?,
+        newTakeProfit: Double?
+    ) {
+        viewModelScope.launch {
+            firestoreRepo.updatePendingOrder(
+                order = order,
+                newLimitPrice = newLimitPrice,
+                newQuantity = newQuantity,
+                newStopLoss = newStopLoss,
+                newTakeProfit = newTakeProfit
+            ).onSuccess {
+                _uiState.update {
+                    it.copy(statusBanner = "Updated ${order.orderType} ${order.side} order on ${order.symbol}")
+                }
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.localizedMessage ?: "Failed to update pending order")
+                }
+            }
+        }
+    }
+
     fun closeOpenPosition(position: Position) {
         val livePrice = _uiState.value.quotes[position.symbol]?.price ?: position.entryPrice
         viewModelScope.launch {
-            firestoreRepo.closePosition(position, livePrice).onSuccess { pnl ->
+            firestoreRepo.closePosition(position, livePrice, closeReason = "MANUAL").onSuccess { pnl ->
                 _uiState.update {
                     it.copy(statusBanner = "Closed ${position.symbol}: ${RiskAnalyticsEngine.formatSignedCurrency(pnl)}")
                 }

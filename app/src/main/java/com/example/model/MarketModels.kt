@@ -27,7 +27,8 @@ enum class Timeframe(
     D1("1d", "1d", "1d", "6mo", 86_400_000L);
 
     companion object {
-        val signalTimeframes: List<Timeframe> = listOf(M1, M5, M10, M15)
+        val signalTimeframes: List<Timeframe> = listOf(M1, M5, M10, M15, H1, H4, D1)
+        val htfBiasTimeframes: List<Timeframe> = listOf(H1, H4)
 
         fun fromLabel(label: String): Timeframe =
             entries.firstOrNull { it.label.equals(label, ignoreCase = true) } ?: M15
@@ -94,6 +95,24 @@ data class OrderBookLevel(
     val size: Double,
     val cumulative: Double,
     val isBid: Boolean
+)
+
+data class OrderBookSnapshot(
+    val symbol: String = "",
+    val bids: List<OrderBookLevel> = emptyList(),
+    val asks: List<OrderBookLevel> = emptyList(),
+    val bestBid: Double = 0.0,
+    val bestAsk: Double = 0.0,
+    val midPrice: Double = 0.0,
+    val spreadAbs: Double = 0.0,
+    val spreadBps: Double = 0.0,
+    val totalBidLiquidityUsd: Double = 0.0,
+    val totalAskLiquidityUsd: Double = 0.0,
+    val imbalancePct: Double = 50.0,
+    val feedSource: String = "ECN DEPTH",
+    val isLiveExchangeBook: Boolean = false,
+    val latencyMs: Long = 0L,
+    val lastUpdatedMs: Long = 0L
 )
 
 data class CandleSignalMarker(
