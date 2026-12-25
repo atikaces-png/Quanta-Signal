@@ -100,6 +100,7 @@ import com.example.ui.components.InteractiveCandlestickChart
 import com.example.ui.components.OrderBlockLiquidityCard
 import com.example.ui.components.OrderBookDepthCard
 import com.example.ui.components.OrderTicketSheet
+import com.example.ui.components.PositionQuickActionsRow
 import com.example.ui.components.SessionKillzoneSheet
 import com.example.ui.components.formatPrice
 import kotlinx.coroutines.delay
@@ -144,6 +145,8 @@ fun MarketsTerminalScreen(
     onUpdatePositionProtection: (Position, Double?, Double?, Double?) -> Unit = { _, _, _, _ -> },
     onUpdatePendingOrder: (TradeOrder, Double, Double, Double?, Double?) -> Unit = { _, _, _, _, _ -> },
     onClosePosition: (Position) -> Unit = {},
+    onMoveToBreakeven: (Position) -> Unit = {},
+    onPartialClose: (Position, Double) -> Unit = { _, _ -> },
     onCancelOrder: (String) -> Unit = {},
     onOpenAiAgents: () -> Unit,
     onOpenSignals: () -> Unit = {},
@@ -158,6 +161,7 @@ fun MarketsTerminalScreen(
     onToggleEquilibrium: () -> Unit = {},
     onToggleSignals: () -> Unit = {},
     onToggleKillzones: () -> Unit = {},
+    onToggleAsianRange: () -> Unit = {},
     onRefreshNews: () -> Unit = {},
     onScanOrderBlocks: (scanAllTimeframes: Boolean) -> Unit = {},
     onScanOrderBlocksActivePairAllTfs: () -> Unit = {},
@@ -628,7 +632,8 @@ fun MarketsTerminalScreen(
                         uiState.showLiquidityOverlay,
                         uiState.showEquilibriumOverlay,
                         uiState.showSignalsOverlay,
-                        uiState.showKillzonesOverlay
+                        uiState.showKillzonesOverlay,
+                        uiState.showAsianRangeOverlay
                     ).count { it }
 
                     Box {
@@ -672,6 +677,7 @@ fun MarketsTerminalScreen(
                                 Triple("BSL / SSL Liquidity", uiState.showLiquidityOverlay, onToggleLiquidity),
                                 Triple("EQ 50% Midline", uiState.showEquilibriumOverlay, onToggleEquilibrium),
                                 Triple("SMC Killzones (Sessions)", uiState.showKillzonesOverlay, onToggleKillzones),
+                                Triple("Asian H/L Liquidity", uiState.showAsianRangeOverlay, onToggleAsianRange),
                                 Triple("BUY / SELL Signals", uiState.showSignalsOverlay, onToggleSignals),
                                 Triple("EMA 9 / 21", uiState.showEmaOverlay, onToggleEma),
                                 Triple("Bollinger Bands (20,2)", uiState.showBollingerOverlay, onToggleBollinger),
@@ -726,6 +732,7 @@ fun MarketsTerminalScreen(
                 showEquilibrium = uiState.showEquilibriumOverlay,
                 showSignals = uiState.showSignalsOverlay,
                 showKillzones = uiState.showKillzonesOverlay,
+                showAsianRange = uiState.showAsianRangeOverlay,
                 timeframe = uiState.selectedTimeframe,
                 orderBlockSnapshot = uiState.orderBlockSnapshot
             )
@@ -1125,6 +1132,14 @@ fun MarketsTerminalScreen(
                                             )
                                         }
                                     }
+
+                                    PositionQuickActionsRow(
+                                        position = pos,
+                                        markPrice = mark,
+                                        tagPrefix = "terminal",
+                                        onMoveToBreakeven = { onMoveToBreakeven(pos) },
+                                        onPartialClose = { frac -> onPartialClose(pos, frac) }
+                                    )
 
                                     Row(
                                         modifier = Modifier.fillMaxWidth(),

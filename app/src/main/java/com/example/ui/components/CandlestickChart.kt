@@ -131,6 +131,7 @@ fun InteractiveCandlestickChart(
     showEquilibrium: Boolean = true,
     showSignals: Boolean = true,
     showKillzones: Boolean = true,
+    showAsianRange: Boolean = true,
     timeframe: Timeframe = Timeframe.M15,
     orderBlockSnapshot: OrderBlockSnapshot? = null,
     modifier: Modifier = Modifier
@@ -699,6 +700,49 @@ fun InteractiveCandlestickChart(
                                     }
                                 }
 
+                                // Asian Range High / Low Liquidity Lines (ASH / ASL)
+                                if (showAsianRange) {
+                                    val asianRange = MarketSessionEngine.computeAsianRange(visibleCandles, timeframe)
+                                    if (asianRange != null) {
+                                        val xOrigin = asianRange.startLocalIndex * slotW
+                                        listOf(
+                                            Triple(asianRange.high, "ASH", asianRange.highSwept),
+                                            Triple(asianRange.low, "ASL", asianRange.lowSwept)
+                                        ).forEach { (levelPrice, tag, swept) ->
+                                            if (levelPrice in padMin..padMax) {
+                                                val ly = yForPrice(levelPrice)
+                                                val lineColor = if (swept) QuantGold else SignalCyan
+                                                drawLine(
+                                                    color = lineColor.copy(alpha = 0.80f),
+                                                    start = Offset(xOrigin, ly),
+                                                    end = Offset(plotW, ly),
+                                                    strokeWidth = 1.4f,
+                                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(6f, 4f))
+                                                )
+                                                val label = if (swept) "$tag SWEPT" else tag
+                                                val ashLayout = textMeasurer.measure(
+                                                    text = label,
+                                                    style = liveBadgeTextStyle.copy(color = ObsidianVoid, fontSize = 8.5.sp)
+                                                )
+                                                val bW = ashLayout.size.width + 8f
+                                                val bH = ashLayout.size.height + 3f
+                                                val bX = (xOrigin + 4f).coerceIn(2f, max(2f, plotW - bW - 2f))
+                                                val bY = (ly - bH / 2f).coerceIn(2f, max(2f, chartHeight - bH - 2f))
+                                                drawRoundRect(
+                                                    color = lineColor.copy(alpha = 0.90f),
+                                                    topLeft = Offset(bX, bY),
+                                                    size = Size(bW, bH),
+                                                    cornerRadius = CornerRadius(3f, 3f)
+                                                )
+                                                drawText(
+                                                    textLayoutResult = ashLayout,
+                                                    topLeft = Offset(bX + 4f, bY + 1.5f)
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+
                                 // Volume bars
                                 if (showVolume) {
                                     visibleCandles.forEachIndexed { i, c ->
@@ -1204,6 +1248,9 @@ fun InteractiveCandlestickChart(
                         }
                         if (showKillzones) {
                             Text("KZ", style = MaterialTheme.typography.labelSmall, color = SignalCyan.copy(alpha = 0.85f))
+                        }
+                        if (showAsianRange) {
+                            Text("ASH/ASL", style = MaterialTheme.typography.labelSmall, color = SignalCyan)
                         }
                         if (showSignals && signalMarkers.isNotEmpty()) {
                             Text("▲ BUY", style = MaterialTheme.typography.labelSmall, color = SignalEmerald)

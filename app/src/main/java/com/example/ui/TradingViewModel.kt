@@ -110,6 +110,7 @@ data class TerminalUiState(
     val showEquilibriumOverlay: Boolean = true,
     val showSignalsOverlay: Boolean = true,
     val showKillzonesOverlay: Boolean = true,
+    val showAsianRangeOverlay: Boolean = true,
     val orderBlockSnapshot: OrderBlockSnapshot? = null,
     val htfObSnapshots: Map<Timeframe, OrderBlockSnapshot> = emptyMap(),
     val isHtfObLoading: Boolean = false,
@@ -341,6 +342,10 @@ class TradingViewModel(
 
     fun toggleKillzonesOverlay() {
         _uiState.update { it.copy(showKillzonesOverlay = !it.showKillzonesOverlay) }
+    }
+
+    fun toggleAsianRangeOverlay() {
+        _uiState.update { it.copy(showAsianRangeOverlay = !it.showAsianRangeOverlay) }
     }
 
     fun scanOrderBlocksUniverse(
@@ -1380,6 +1385,68 @@ class TradingViewModel(
             }.onFailure { err ->
                 _uiState.update {
                     it.copy(errorMessage = err.localizedMessage ?: "Failed to close position")
+                }
+            }
+        }
+    }
+
+    fun movePositionToBreakeven(position: Position) {
+        val markPrice = _uiState.value.quotes[position.symbol]?.price ?: position.entryPrice
+        val isLong = position.side == "LONG"
+        val inProfit = if (isLong) markPrice > position.entryPrice else markPrice < position.entryPrice
+        if (!inProfit) {
+            _uiState.update {
+                it.copy(
+                    errorMessage = "${position.side} must be in profit to move SL to Breakeven"
+                )
+            }
+            return
+        }
+        val spec = MarketCatalog.find(position.symbol)
+        viewModelScope.launch {
+            firestoreRepo.updatePositionProtection(
+                position = position,
+                stopLoss = position.entryPrice,
+                takeProfit = position.takeProfit,
+                trailingStopPct = null,
+                currentMarkPrice = markPrice
+            ).onSuccess {
+                val msg = "SL moved to Breakeven @ ${formatPrice(position.entryPrice, spec.priceDecimals)} (${position.symbol})"
+                _uiState.update { it.copy(statusBanner = msg) }
+                appendAlertHistory(
+                    type = AlertHistoryType.ORDER_EXIT,
+                    symbol = position.symbol,
+                    title = "Breakeven Locked • ${position.symbol}",
+                    detail = msg
+                )
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.localizedMessage ?: "Failed to move SL to Breakeven")
+                }
+            }
+        }
+    }
+
+    fun partialClosePosition(position: Position, fraction: Double) {
+        val livePrice = _uiState.value.quotes[position.symbol]?.price ?: position.entryPrice
+        val pctLabel = "${(fraction * 100.0).toInt()}%"
+        viewModelScope.launch {
+            firestoreRepo.partialClosePosition(position, fraction, livePrice).onSuccess { pnl ->
+                val title = "Closed $pctLabel of ${position.symbol}: ${RiskAnalyticsEngine.formatSignedCurrency(pnl)}"
+                _uiState.update { it.copy(statusBanner = title) }
+                notificationManager?.notifyOrderExecution(
+                    title = "Partial Close ($pctLabel) • ${position.symbol}",
+                    body = "Realized ${RiskAnalyticsEngine.formatSignedCurrency(pnl)} • Remaining size active"
+                )
+                appendAlertHistory(
+                    type = AlertHistoryType.ORDER_EXIT,
+                    symbol = position.symbol,
+                    title = "Partial Close ($pctLabel) • ${position.symbol}",
+                    detail = "Realized ${RiskAnalyticsEngine.formatSignedCurrency(pnl)}"
+                )
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(errorMessage = err.localizedMessage ?: "Failed to partially close position")
                 }
             }
         }

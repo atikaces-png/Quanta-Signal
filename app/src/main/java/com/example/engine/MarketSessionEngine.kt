@@ -79,6 +79,15 @@ data class SessionScheduleRow(
     val progressFraction: Float
 )
 
+data class AsianRangeLevel(
+    val high: Double,
+    val low: Double,
+    val startLocalIndex: Int,
+    val endLocalIndex: Int,
+    val highSwept: Boolean,
+    val lowSwept: Boolean
+)
+
 object MarketSessionEngine {
 
     private val utcZone: TimeZone = TimeZone.getTimeZone("UTC")
@@ -216,6 +225,40 @@ object MarketSessionEngine {
             spans.add(SessionSpan(currentSession!!, spanStart, visibleCandles.lastIndex))
         }
         return spans
+    }
+
+    fun computeAsianRange(
+        visibleCandles: List<Candle>,
+        timeframe: Timeframe
+    ): AsianRangeLevel? {
+        val spans = computeChartSessionSpans(visibleCandles, timeframe)
+        val asianSpan = spans.lastOrNull { it.session == TradingSessionId.ASIAN } ?: return null
+        if (asianSpan.startLocalIndex > asianSpan.endLocalIndex) return null
+
+        var asianHigh = Double.NEGATIVE_INFINITY
+        var asianLow = Double.POSITIVE_INFINITY
+        for (i in asianSpan.startLocalIndex..asianSpan.endLocalIndex) {
+            val c = visibleCandles[i]
+            if (c.high > asianHigh) asianHigh = c.high
+            if (c.low < asianLow) asianLow = c.low
+        }
+        if (!asianHigh.isFinite() || !asianLow.isFinite() || asianHigh <= asianLow) return null
+
+        var highSwept = false
+        var lowSwept = false
+        for (i in (asianSpan.endLocalIndex + 1) until visibleCandles.size) {
+            val c = visibleCandles[i]
+            if (c.high > asianHigh) highSwept = true
+            if (c.low < asianLow) lowSwept = true
+        }
+        return AsianRangeLevel(
+            high = asianHigh,
+            low = asianLow,
+            startLocalIndex = asianSpan.startLocalIndex,
+            endLocalIndex = asianSpan.endLocalIndex,
+            highSwept = highSwept,
+            lowSwept = lowSwept
+        )
     }
 
     private fun formatDuration(totalMinutes: Int): String {

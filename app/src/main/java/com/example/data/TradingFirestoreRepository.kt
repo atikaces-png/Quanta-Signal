@@ -507,6 +507,102 @@ class TradingFirestoreRepository(
         }
     }
 
+    suspend fun partialClosePosition(
+        position: Position,
+        fraction: Double,
+        currentPrice: Double
+    ): Result<Double> {
+        var path = "users/${auth.currentUser?.uid ?: "unauthenticated"}/positions/${position.id}"
+        return try {
+            val uid = requireUserId()
+            require(position.id.isNotBlank()) { "Position ID missing" }
+            require(position.status == "OPEN") { "Position already closed" }
+            require(currentPrice > 0.0) { "Invalid close price" }
+            val safeFraction = fraction.coerceIn(0.05, 0.99)
+            val closeQty = position.quantity * safeFraction
+            val remainingQty = position.quantity - closeQty
+            require(closeQty > 0.0 && remainingQty > 1e-8) { "Remaining size too small; use full Close" }
+
+            val accountRef = db.collection("users").document(uid)
+                .collection("accounts").document(PRIMARY_ACCOUNT_ID)
+            val posRef = db.collection("users").document(uid)
+                .collection("positions").document(position.id)
+            path = posRef.path
+
+            val accountSnap = accountRef.get().await()
+            val account = accountSnap.toObject(
+                PaperAccount::class.java,
+                DocumentSnapshot.ServerTimestampBehavior.ESTIMATE
+            ) ?: throw IllegalStateException("Account missing")
+
+            val spec = MarketCatalog.find(position.symbol)
+            val exitEstimate = ExecutionCostModel.estimateExitFill(
+                assetClass = AssetClass.fromRaw(position.assetClass),
+                positionSide = position.side,
+                closeReason = "MANUAL",
+                rawPrice = currentPrice,
+                quantity = closeQty,
+                spreadBps = spec.defaultSpreadBps
+            )
+            val effectiveExitPrice = exitEstimate.fillPrice
+            val priceDelta = if (position.side == "LONG") {
+                effectiveExitPrice - position.entryPrice
+            } else {
+                position.entryPrice - effectiveExitPrice
+            }
+            val grossPnl = priceDelta * closeQty
+            val netPnl = grossPnl - exitEstimate.feeUsd
+            val marginReleased = (closeQty * position.entryPrice) / position.leverage.coerceAtLeast(1.0)
+            val newCash = (account.cashBalance + marginReleased + netPnl).coerceAtLeast(0.0)
+            val cumulativeRealized = (position.realizedPnl ?: 0.0) + netPnl
+
+            val partialOrderRef = db.collection("users").document(uid).collection("orders").document()
+            val closeSide = if (position.side == "LONG") "SELL" else "BUY"
+            val pctLabel = "${(safeFraction * 100.0).toInt()}%"
+            val partialOrderPayload = mapOf(
+                "userId" to uid,
+                "symbol" to position.symbol,
+                "assetClass" to position.assetClass,
+                "side" to closeSide,
+                "orderType" to "MARKET",
+                "quantity" to closeQty,
+                "fillPrice" to effectiveExitPrice,
+                "strategyName" to "${position.strategyName.take(54).ifBlank { "Manual" }} ($pctLabel)".take(64),
+                "leverage" to position.leverage,
+                "status" to "FILLED",
+                "source" to "MANUAL",
+                "createdAt" to FieldValue.serverTimestamp(),
+                "updatedAt" to FieldValue.serverTimestamp()
+            )
+
+            val batch = db.batch()
+            batch.update(
+                posRef,
+                mapOf(
+                    "quantity" to remainingQty,
+                    "realizedPnl" to cumulativeRealized,
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.update(
+                accountRef,
+                mapOf(
+                    "cashBalance" to newCash,
+                    "realizedPnl" to (account.realizedPnl + netPnl),
+                    "updatedAt" to FieldValue.serverTimestamp()
+                )
+            )
+            batch.set(partialOrderRef, partialOrderPayload)
+            batch.commit().await()
+            Result.success(netPnl)
+        } catch (e: CancellationException) {
+            throw e
+        } catch (e: Exception) {
+            handleFirestoreError(e, OperationType.UPDATE, path)
+            Result.failure(e)
+        }
+    }
+
     suspend fun updatePositionProtection(
         position: Position,
         stopLoss: Double?,

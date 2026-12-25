@@ -91,6 +91,7 @@ import com.example.ui.components.AboutDeveloperCard
 import com.example.ui.components.CreatePriceAlertDialog
 import com.example.ui.components.EditPendingOrderDialog
 import com.example.ui.components.EditPositionProtectionDialog
+import com.example.ui.components.PositionQuickActionsRow
 import com.example.ui.components.PriceAlertsAndHistorySection
 import com.example.ui.components.TradePerformanceCard
 import com.example.ui.components.formatPrice
@@ -117,6 +118,8 @@ fun RiskPortfolioScreen(
     orders: List<TradeOrder>,
     quotes: Map<String, MarketQuote>,
     onClosePosition: (Position) -> Unit,
+    onMoveToBreakeven: (Position) -> Unit = {},
+    onPartialClose: (Position, Double) -> Unit = { _, _ -> },
     onCancelOrder: (String) -> Unit,
     onUpdateRiskControls: (maxDrawdownPct: Double, riskPerTradePct: Double, killSwitch: Boolean) -> Unit,
     onResetAccount: () -> Unit,
@@ -1075,6 +1078,14 @@ fun RiskPortfolioScreen(
                                 )
                             }
                         }
+
+                        PositionQuickActionsRow(
+                            position = pos,
+                            markPrice = markPrice,
+                            tagPrefix = "risk",
+                            onMoveToBreakeven = { onMoveToBreakeven(pos) },
+                            onPartialClose = { frac -> onPartialClose(pos, frac) }
+                        )
 
                         Row(
                             modifier = Modifier.fillMaxWidth(),

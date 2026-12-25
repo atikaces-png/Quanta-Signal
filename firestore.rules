@@ -201,7 +201,7 @@ service cloud.firestore {
                          existing().status == 'OPEN' &&
                          incoming().userId == existing().userId &&
                          incoming().createdAt == existing().createdAt &&
-                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'exitPrice', 'realizedPnl', 'closeReason', 'stopLoss', 'takeProfit', 'trailingStopPct', 'peakPrice', 'updatedAt']);
+                         incoming().diff(existing()).affectedKeys().hasOnly(['status', 'quantity', 'exitPrice', 'realizedPnl', 'closeReason', 'stopLoss', 'takeProfit', 'trailingStopPct', 'peakPrice', 'updatedAt']);
         allow delete: if isOwner(userId) && isValidId(positionId);
       }
 
