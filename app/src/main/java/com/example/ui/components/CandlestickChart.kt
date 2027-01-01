@@ -78,6 +78,7 @@ import androidx.compose.ui.text.rememberTextMeasurer
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.data.formatTimeLabel
+import com.example.engine.KeyLiquidityLevels
 import com.example.engine.MarketSessionEngine
 import com.example.model.Candle
 import com.example.model.CandleSignalMarker
@@ -132,6 +133,8 @@ fun InteractiveCandlestickChart(
     showSignals: Boolean = true,
     showKillzones: Boolean = true,
     showAsianRange: Boolean = true,
+    showKeyLevels: Boolean = true,
+    keyLiquidityLevels: KeyLiquidityLevels? = null,
     timeframe: Timeframe = Timeframe.M15,
     orderBlockSnapshot: OrderBlockSnapshot? = null,
     modifier: Modifier = Modifier
@@ -743,6 +746,58 @@ fun InteractiveCandlestickChart(
                                     }
                                 }
 
+                                // Institutional Key Liquidity Levels: Previous Day (PDH/PDL) & Previous Week (PWH/PWL)
+                                if (showKeyLevels && keyLiquidityLevels != null) {
+                                    data class KeyLineSpec(
+                                        val price: Double?,
+                                        val tag: String,
+                                        val swept: Boolean,
+                                        val color: Color,
+                                        val strokeWidth: Float,
+                                        val dashOn: Float,
+                                        val dashOff: Float
+                                    )
+                                    val specs = listOf(
+                                        KeyLineSpec(keyLiquidityLevels.pdh, "PDH", keyLiquidityLevels.pdhSwept, SignalEmerald, 1.5f, 10f, 5f),
+                                        KeyLineSpec(keyLiquidityLevels.pdl, "PDL", keyLiquidityLevels.pdlSwept, BearishCrimson, 1.5f, 10f, 5f),
+                                        KeyLineSpec(keyLiquidityLevels.pwh, "PWH", keyLiquidityLevels.pwhSwept, QuantGold, 1.9f, 14f, 6f),
+                                        KeyLineSpec(keyLiquidityLevels.pwl, "PWL", keyLiquidityLevels.pwlSwept, QuantGold, 1.9f, 14f, 6f)
+                                    )
+                                    specs.forEach { spec ->
+                                        val lvl = spec.price ?: return@forEach
+                                        if (lvl in padMin..padMax) {
+                                            val ly = yForPrice(lvl)
+                                            val effectiveColor = if (spec.swept) QuantGold.copy(alpha = 0.72f) else spec.color
+                                            drawLine(
+                                                color = effectiveColor.copy(alpha = 0.85f),
+                                                start = Offset(0f, ly),
+                                                end = Offset(plotW, ly),
+                                                strokeWidth = spec.strokeWidth,
+                                                pathEffect = PathEffect.dashPathEffect(floatArrayOf(spec.dashOn, spec.dashOff))
+                                            )
+                                            val badgeText = if (spec.swept) "${spec.tag} SWEPT" else spec.tag
+                                            val layout = textMeasurer.measure(
+                                                text = badgeText,
+                                                style = liveBadgeTextStyle.copy(color = ObsidianVoid, fontSize = 8.5.sp)
+                                            )
+                                            val bW = layout.size.width + 8f
+                                            val bH = layout.size.height + 3f
+                                            val bX = (plotW - bW - 4f).coerceAtLeast(2f)
+                                            val bY = (ly - bH / 2f).coerceIn(2f, max(2f, chartHeight - bH - 2f))
+                                            drawRoundRect(
+                                                color = effectiveColor.copy(alpha = 0.92f),
+                                                topLeft = Offset(bX, bY),
+                                                size = Size(bW, bH),
+                                                cornerRadius = CornerRadius(3f, 3f)
+                                            )
+                                            drawText(
+                                                textLayoutResult = layout,
+                                                topLeft = Offset(bX + 4f, bY + 1.5f)
+                                            )
+                                        }
+                                    }
+                                }
+
                                 // Volume bars
                                 if (showVolume) {
                                     visibleCandles.forEachIndexed { i, c ->
@@ -1251,6 +1306,12 @@ fun InteractiveCandlestickChart(
                         }
                         if (showAsianRange) {
                             Text("ASH/ASL", style = MaterialTheme.typography.labelSmall, color = SignalCyan)
+                        }
+                        if (showKeyLevels && keyLiquidityLevels != null) {
+                            Text("PDH/PDL", style = MaterialTheme.typography.labelSmall, color = SignalEmerald)
+                            if (keyLiquidityLevels.pwh != null || keyLiquidityLevels.pwl != null) {
+                                Text("PWH/PWL", style = MaterialTheme.typography.labelSmall, color = QuantGold)
+                            }
                         }
                         if (showSignals && signalMarkers.isNotEmpty()) {
                             Text("▲ BUY", style = MaterialTheme.typography.labelSmall, color = SignalEmerald)

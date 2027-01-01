@@ -1,6 +1,7 @@
 package com.example.ui.screens
 
 import android.Manifest
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -36,8 +37,10 @@ import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.Analytics
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.EditNote
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
+import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Shield
@@ -77,6 +80,8 @@ import androidx.compose.ui.unit.sp
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
 import com.example.data.MarketCatalog
+import com.example.data.TradeJournalEntry
+import com.example.data.TradeJournalRepository
 import com.example.engine.RiskAnalyticsEngine
 import com.example.model.MarketQuote
 import com.example.model.PaperAccount
@@ -88,11 +93,16 @@ import com.example.notifications.AlertPreferences
 import com.example.notifications.PriceAlertCondition
 import com.example.notifications.PriceAlertRule
 import com.example.ui.components.AboutDeveloperCard
+import com.example.engine.DailyGuardrailSettings
+import com.example.engine.DailyGuardrailStatus
 import com.example.ui.components.CreatePriceAlertDialog
+import com.example.ui.components.DailyGuardrailControlCard
 import com.example.ui.components.EditPendingOrderDialog
 import com.example.ui.components.EditPositionProtectionDialog
 import com.example.ui.components.PositionQuickActionsRow
 import com.example.ui.components.PriceAlertsAndHistorySection
+import com.example.ui.components.TradeJournalEditDialog
+import com.example.ui.components.TradeJournalTagStatsStrip
 import com.example.ui.components.TradePerformanceCard
 import com.example.ui.components.formatPrice
 import com.example.ui.theme.BearishCrimson
@@ -136,7 +146,10 @@ fun RiskPortfolioScreen(
     onCreatePriceAlert: (symbol: String, condition: PriceAlertCondition, targetPrice: Double, note: String) -> Unit = { _, _, _, _ -> },
     onTogglePriceAlert: (String, Boolean) -> Unit = { _, _ -> },
     onDeletePriceAlert: (String) -> Unit = {},
-    onClearAlertHistory: () -> Unit = {}
+    onClearAlertHistory: () -> Unit = {},
+    guardrailStatus: DailyGuardrailStatus = DailyGuardrailStatus(),
+    guardrailSettings: DailyGuardrailSettings = DailyGuardrailSettings(),
+    onUpdateGuardrailSettings: (DailyGuardrailSettings) -> Unit = {}
 ) {
     val context = LocalContext.current
     var hasNotifPermission by remember {
@@ -168,7 +181,14 @@ fun RiskPortfolioScreen(
 
     val openPositions = remember(positions) { positions.filter { it.status == "OPEN" } }
     val pendingOrders = remember(orders) { orders.filter { it.status == "PENDING" } }
-    val closedPositions = remember(positions) { positions.filter { it.status == "CLOSED" }.take(12) }
+    val allClosedPositions = remember(positions) { positions.filter { it.status == "CLOSED" } }
+    val closedPositions = remember(allClosedPositions) { allClosedPositions.take(20) }
+    val journalRepo = remember(context) { TradeJournalRepository(context) }
+    var journalEntries by remember { mutableStateOf(journalRepo.loadEntries()) }
+    var journalingPosition by remember { mutableStateOf<Position?>(null) }
+    val tagStats = remember(allClosedPositions, journalEntries) {
+        TradeJournalRepository.computeTagStats(allClosedPositions, journalEntries)
+    }
 
     LazyColumn(
         modifier = Modifier
@@ -960,6 +980,15 @@ fun RiskPortfolioScreen(
             }
         }
 
+        // 4b. Daily Risk Guardrails (Daily Loss Limit, Max Trades Cap, Max Open Positions)
+        item {
+            DailyGuardrailControlCard(
+                status = guardrailStatus,
+                settings = guardrailSettings,
+                onUpdateSettings = onUpdateGuardrailSettings
+            )
+        }
+
         // 5. Open Paper Positions
         item {
             Text(
@@ -1243,26 +1272,61 @@ fun RiskPortfolioScreen(
             }
         }
 
-        // 7. Recent Closed Trades
+        // 7. Recent Closed Trades + Journal Setup Tags + CSV Export
         if (closedPositions.isNotEmpty()) {
             item {
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text("Closed Trade Ledger", style = MaterialTheme.typography.titleMedium)
-                    Text(
-                        text = "Net of fees & slip",
-                        style = MaterialTheme.typography.labelSmall,
-                        color = TextMuted
-                    )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column {
+                            Text("Closed Trade Ledger", style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                text = "Net of fees & slip • ${allClosedPositions.size} closed",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = TextMuted
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                val csv = TradeJournalRepository.buildCsv(allClosedPositions, journalEntries)
+                                val sendIntent = Intent(Intent.ACTION_SEND).apply {
+                                    type = "text/csv"
+                                    putExtra(Intent.EXTRA_SUBJECT, "QuantSignal Closed Trades CSV")
+                                    putExtra(Intent.EXTRA_TEXT, csv)
+                                }
+                                context.startActivity(Intent.createChooser(sendIntent, "Export Trade History CSV"))
+                            },
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, SignalCyan.copy(alpha = 0.55f)),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier
+                                .heightIn(min = 48.dp)
+                                .testTag("export_trades_csv_button")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.FileDownload,
+                                contentDescription = "Export closed trades CSV",
+                                tint = SignalCyan,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Spacer(Modifier.width(4.dp))
+                            Text("CSV", color = SignalCyan, style = MaterialTheme.typography.labelMedium)
+                        }
+                    }
+
+                    if (tagStats.isNotEmpty()) {
+                        TradeJournalTagStatsStrip(stats = tagStats)
+                    }
                 }
             }
             items(closedPositions, key = { it.id }) { closed ->
                 val spec = remember(closed.symbol) { MarketCatalog.find(closed.symbol) }
                 val dec = spec.priceDecimals
                 val rpnl = closed.realizedPnl ?: 0.0
+                val journal = journalEntries[closed.id]
                 val reasonColor = when (closed.closeReason) {
                     "TAKE_PROFIT" -> SignalEmerald
                     "STOP_LOSS" -> BearishCrimson
@@ -1281,33 +1345,83 @@ fun RiskPortfolioScreen(
                     border = BorderStroke(1.dp, ObsidianBorder),
                     modifier = Modifier.fillMaxWidth()
                 ) {
-                    Row(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
                             .padding(12.dp),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalAlignment = Alignment.CenterVertically
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                Text("${closed.symbol} (${closed.side})", style = MaterialTheme.typography.titleSmall)
-                                PortfolioPillBadge(text = reasonLabel, color = reasonColor)
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text("${closed.symbol} (${closed.side})", style = MaterialTheme.typography.titleSmall)
+                                    PortfolioPillBadge(text = reasonLabel, color = reasonColor)
+                                }
+                                Text(
+                                    text = "Entry ${formatPrice(closed.entryPrice, dec)} → Exit ${formatPrice(closed.exitPrice ?: closed.entryPrice, dec)}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = TextMuted
+                                )
                             }
-                            Text(
-                                text = "Entry ${formatPrice(closed.entryPrice, dec)} → Exit ${formatPrice(closed.exitPrice ?: closed.entryPrice, dec)}",
-                                style = MaterialTheme.typography.labelSmall,
-                                color = TextMuted
-                            )
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                Text(
+                                    text = RiskAnalyticsEngine.formatSignedCurrency(rpnl),
+                                    style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
+                                    color = if (rpnl >= 0.0) SignalEmerald else BearishCrimson,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                androidx.compose.material3.IconButton(
+                                    onClick = { journalingPosition = closed },
+                                    modifier = Modifier
+                                        .size(48.dp)
+                                        .testTag("journal_edit_${closed.id}")
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.EditNote,
+                                        contentDescription = "Edit trade journal tags and note",
+                                        tint = if (journal != null && (journal.tags.isNotEmpty() || journal.note.isNotBlank())) SignalCyan else TextMuted,
+                                        modifier = Modifier.size(20.dp)
+                                    )
+                                }
+                            }
                         }
-                        Text(
-                            text = RiskAnalyticsEngine.formatSignedCurrency(rpnl),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = if (rpnl >= 0.0) SignalEmerald else BearishCrimson,
-                            fontWeight = FontWeight.Bold
-                        )
+
+                        if (journal != null && (journal.tags.isNotEmpty() || journal.note.isNotBlank())) {
+                            if (journal.tags.isNotEmpty()) {
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .horizontalScroll(rememberScrollState()),
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    journal.tags.forEach { tag ->
+                                        PortfolioPillBadge(text = tag, color = SignalCyan)
+                                    }
+                                }
+                            }
+                            if (journal.note.isNotBlank()) {
+                                Text(
+                                    text = journal.note,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -1335,6 +1449,18 @@ fun RiskPortfolioScreen(
             }
             Spacer(modifier = Modifier.height(12.dp))
         }
+    }
+
+    journalingPosition?.let { pos ->
+        TradeJournalEditDialog(
+            position = pos,
+            existing = journalEntries[pos.id],
+            onDismiss = { journalingPosition = null },
+            onSave = { updated ->
+                journalEntries = journalRepo.saveEntry(updated)
+                journalingPosition = null
+            }
+        )
     }
 
     if (showResetDialog) {

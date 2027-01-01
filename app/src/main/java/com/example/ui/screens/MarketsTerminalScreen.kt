@@ -92,7 +92,9 @@ import com.example.model.TradeOrder
 import com.example.notifications.PriceAlertCondition
 import com.example.notifications.PriceAlertRule
 import com.example.ui.TerminalUiState
+import com.example.engine.DailyGuardrailStatus
 import com.example.ui.components.CreatePriceAlertDialog
+import com.example.ui.components.DailyGuardrailCompactBanner
 import com.example.ui.components.EditPendingOrderDialog
 import com.example.ui.components.EditPositionProtectionDialog
 import com.example.ui.components.ForexFactoryCalendarSheet
@@ -162,6 +164,9 @@ fun MarketsTerminalScreen(
     onToggleSignals: () -> Unit = {},
     onToggleKillzones: () -> Unit = {},
     onToggleAsianRange: () -> Unit = {},
+    onToggleKeyLevels: () -> Unit = {},
+    onOpenRiskTab: () -> Unit = {},
+    guardrailStatus: DailyGuardrailStatus? = null,
     onRefreshNews: () -> Unit = {},
     onScanOrderBlocks: (scanAllTimeframes: Boolean) -> Unit = {},
     onScanOrderBlocksActivePairAllTfs: () -> Unit = {},
@@ -633,7 +638,8 @@ fun MarketsTerminalScreen(
                         uiState.showEquilibriumOverlay,
                         uiState.showSignalsOverlay,
                         uiState.showKillzonesOverlay,
-                        uiState.showAsianRangeOverlay
+                        uiState.showAsianRangeOverlay,
+                        uiState.showKeyLevelsOverlay
                     ).count { it }
 
                     Box {
@@ -678,6 +684,7 @@ fun MarketsTerminalScreen(
                                 Triple("EQ 50% Midline", uiState.showEquilibriumOverlay, onToggleEquilibrium),
                                 Triple("SMC Killzones (Sessions)", uiState.showKillzonesOverlay, onToggleKillzones),
                                 Triple("Asian H/L Liquidity", uiState.showAsianRangeOverlay, onToggleAsianRange),
+                                Triple("PDH / PDL & PWH / PWL", uiState.showKeyLevelsOverlay, onToggleKeyLevels),
                                 Triple("BUY / SELL Signals", uiState.showSignalsOverlay, onToggleSignals),
                                 Triple("EMA 9 / 21", uiState.showEmaOverlay, onToggleEma),
                                 Triple("Bollinger Bands (20,2)", uiState.showBollingerOverlay, onToggleBollinger),
@@ -733,6 +740,8 @@ fun MarketsTerminalScreen(
                 showSignals = uiState.showSignalsOverlay,
                 showKillzones = uiState.showKillzonesOverlay,
                 showAsianRange = uiState.showAsianRangeOverlay,
+                showKeyLevels = uiState.showKeyLevelsOverlay,
+                keyLiquidityLevels = uiState.keyLiquidityLevels,
                 timeframe = uiState.selectedTimeframe,
                 orderBlockSnapshot = uiState.orderBlockSnapshot
             )
@@ -969,8 +978,46 @@ fun MarketsTerminalScreen(
             }
         }
 
-        // 6. Clean Instant Trade Execution Buttons
+        // 6. Daily Risk Guardrails Compact Banner + Instant Trade Execution Buttons
+        if (guardrailStatus != null) {
+            item {
+                DailyGuardrailCompactBanner(
+                    status = guardrailStatus,
+                    onOpenRiskTab = onOpenRiskTab
+                )
+            }
+        }
         item {
+            val summary = uiState.latestChartScanSummary
+            val (buyPct, sellPct) = remember(summary) {
+                if (summary == null) {
+                    null to null
+                } else {
+                    val votes = listOf(
+                        summary.nautilusVote,
+                        summary.freqtradeVote,
+                        summary.jesseVote,
+                        summary.qlibVote,
+                        summary.backtestingPyVote,
+                        summary.dayTraderVote,
+                        summary.tradingAgentsVote,
+                        summary.aiTraderVote,
+                        summary.tradingBotVote,
+                        summary.xTechnicalVote,
+                        summary.mlForexVote
+                    )
+                    val buyVotes = votes.count { it == "BUY" }
+                    val sellVotes = votes.count { it == "SELL" }
+                    val total = buyVotes + sellVotes
+                    val computedBuy = if (total > 0) {
+                        ((buyVotes.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                    } else {
+                        summary.mlForecastUpPct.toInt().coerceIn(0, 100)
+                    }
+                    computedBuy to (100 - computedBuy)
+                }
+            }
+
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
@@ -984,10 +1031,31 @@ fun MarketsTerminalScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(52.dp)
+                        .height(54.dp)
                         .testTag("buy_long_button")
                 ) {
-                    Text("BUY / LONG", fontWeight = FontWeight.Bold)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (buyPct != null) "BUY $buyPct%" else "BUY / LONG",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (buyPct != null) {
+                            Text(
+                                text = "LONG",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp
+                                ),
+                                color = ObsidianVoid.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
                 }
                 Button(
                     onClick = { orderSheetPrefill = OrderTicketPrefill(side = "SELL") },
@@ -998,10 +1066,31 @@ fun MarketsTerminalScreen(
                     shape = RoundedCornerShape(14.dp),
                     modifier = Modifier
                         .weight(1f)
-                        .height(52.dp)
+                        .height(54.dp)
                         .testTag("sell_short_button")
                 ) {
-                    Text("SELL / SHORT", fontWeight = FontWeight.Bold)
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        Text(
+                            text = if (sellPct != null) "SELL $sellPct%" else "SELL / SHORT",
+                            style = MaterialTheme.typography.titleSmall.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
+                        if (sellPct != null) {
+                            Text(
+                                text = "SHORT",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontSize = 10.sp
+                                ),
+                                color = ObsidianVoid.copy(alpha = 0.78f)
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -1351,6 +1440,35 @@ fun MarketsTerminalScreen(
 
     val activePrefill = orderSheetPrefill
     if (activePrefill != null && activeQuote.price > 0.0) {
+        val summary = uiState.latestChartScanSummary
+        val (buyBiasPct, sellBiasPct) = remember(summary) {
+            if (summary == null) {
+                null to null
+            } else {
+                val votes = listOf(
+                    summary.nautilusVote,
+                    summary.freqtradeVote,
+                    summary.jesseVote,
+                    summary.qlibVote,
+                    summary.backtestingPyVote,
+                    summary.dayTraderVote,
+                    summary.tradingAgentsVote,
+                    summary.aiTraderVote,
+                    summary.tradingBotVote,
+                    summary.xTechnicalVote,
+                    summary.mlForexVote
+                )
+                val buyVotes = votes.count { it == "BUY" }
+                val sellVotes = votes.count { it == "SELL" }
+                val total = buyVotes + sellVotes
+                val computedBuy = if (total > 0) {
+                    ((buyVotes.toDouble() / total.toDouble()) * 100.0).toInt().coerceIn(0, 100)
+                } else {
+                    summary.mlForecastUpPct.toInt().coerceIn(0, 100)
+                }
+                computedBuy to (100 - computedBuy)
+            }
+        }
         OrderTicketSheet(
             quote = activeQuote,
             initialSide = activePrefill.side,
@@ -1361,6 +1479,9 @@ fun MarketsTerminalScreen(
             initialLimitPrice = activePrefill.limitPrice,
             initialStopLoss = activePrefill.stopLoss,
             initialTakeProfit = activePrefill.takeProfit,
+            buyBiasPct = buyBiasPct,
+            sellBiasPct = sellBiasPct,
+            guardrailStatus = guardrailStatus,
             onDismiss = { orderSheetPrefill = null },
             onSubmitOrder = { side, orderType, qty, limitPrice, lev, sl, tp, trailingStopPct ->
                 onSubmitOrder(activeQuote.symbol, side, orderType, qty, limitPrice, lev, sl, tp, trailingStopPct)

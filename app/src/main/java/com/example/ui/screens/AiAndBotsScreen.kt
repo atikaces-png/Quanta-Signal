@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.MenuBook
 import androidx.compose.material.icons.filled.PrecisionManufacturing
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilledTonalButton
@@ -31,7 +32,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.testTag
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.model.AgentAnalysisReport
 import com.example.model.BacktestResult
@@ -66,7 +69,7 @@ fun AiAndBotsScreen(
     onConfirmBotAlert: (BotSignalAlert) -> Unit = {},
     onDismissBotAlert: (String) -> Unit = {}
 ) {
-    var selectedMode by rememberSaveable { mutableIntStateOf(0) } // 0 = AI Agents, 1 = Automated Bots
+    var selectedMode by rememberSaveable { mutableIntStateOf(0) } // 0 = AI Agents, 1 = Automated Bots, 2 = Strategy Guide
 
     Column(
         modifier = Modifier
@@ -86,7 +89,7 @@ fun AiAndBotsScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 FilledTonalButton(
                     onClick = { selectedMode = 0 },
@@ -95,17 +98,20 @@ fun AiAndBotsScreen(
                         contentColor = if (selectedMode == 0) SignalCyan else TextMuted
                     ),
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
                         .weight(1f)
                         .heightIn(min = 48.dp)
                         .testTag("mode_ai_agents")
                 ) {
-                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
+                    Icon(Icons.Filled.AutoAwesome, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
                     Text(
-                        text = "AI Agents",
-                        style = MaterialTheme.typography.labelLarge,
-                        fontWeight = if (selectedMode == 0) FontWeight.Bold else FontWeight.Medium
+                        text = "Agents",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selectedMode == 0) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
 
@@ -116,25 +122,52 @@ fun AiAndBotsScreen(
                         contentColor = if (selectedMode == 1) QuantGold else TextMuted
                     ),
                     shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
                     modifier = Modifier
-                        .weight(1f)
+                        .weight(1.1f)
                         .heightIn(min = 48.dp)
                         .testTag("mode_bot_lab")
                 ) {
-                    Icon(Icons.Filled.PrecisionManufacturing, contentDescription = null, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(6.dp))
-                    val alertSuffix = if (pendingBotAlerts.isNotEmpty()) " • ${pendingBotAlerts.size}!" else ""
+                    Icon(Icons.Filled.PrecisionManufacturing, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    val alertSuffix = if (pendingBotAlerts.isNotEmpty()) "!" else ""
                     Text(
-                        text = "Bot Lab (${strategies.size})$alertSuffix",
-                        style = MaterialTheme.typography.labelLarge.copy(fontFeatureSettings = "tnum"),
-                        fontWeight = if (selectedMode == 1) FontWeight.Bold else FontWeight.Medium
+                        text = "Bots (${strategies.size})$alertSuffix",
+                        style = MaterialTheme.typography.labelMedium.copy(fontFeatureSettings = "tnum"),
+                        fontWeight = if (selectedMode == 1) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                FilledTonalButton(
+                    onClick = { selectedMode = 2 },
+                    colors = ButtonDefaults.filledTonalButtonColors(
+                        containerColor = if (selectedMode == 2) SignalCyan.copy(alpha = 0.2f) else ObsidianSurface,
+                        contentColor = if (selectedMode == 2) SignalCyan else TextMuted
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier
+                        .weight(1f)
+                        .heightIn(min = 48.dp)
+                        .testTag("mode_strategy_guide")
+                ) {
+                    Icon(Icons.Filled.MenuBook, contentDescription = null, modifier = Modifier.size(15.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text(
+                        text = "Guide",
+                        style = MaterialTheme.typography.labelMedium,
+                        fontWeight = if (selectedMode == 2) FontWeight.Bold else FontWeight.Medium,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
         }
 
-        if (selectedMode == 0) {
-            AiTradingAgentsScreen(
+        when (selectedMode) {
+            0 -> AiTradingAgentsScreen(
                 uiState = uiState,
                 agentReportState = agentReportState,
                 copilotState = copilotState,
@@ -142,8 +175,7 @@ fun AiAndBotsScreen(
                 onExecuteAiSignal = onExecuteAiSignal,
                 onAskCopilot = onAskCopilot
             )
-        } else {
-            BotsAndBacktestScreen(
+            1 -> BotsAndBacktestScreen(
                 uiState = uiState,
                 strategies = strategies,
                 backtests = backtests,
@@ -157,6 +189,17 @@ fun AiAndBotsScreen(
                 onConfirmBotAlert = onConfirmBotAlert,
                 onDismissBotAlert = onDismissBotAlert
             )
+            else -> {
+                val activeRegime = androidx.compose.runtime.remember(uiState.candles) {
+                    com.example.engine.MarketRegimeEngine.detectFromCandles(uiState.candles)
+                }
+                StrategyGuideScreen(
+                    activeSummary = uiState.latestChartScanSummary,
+                    activeSymbol = uiState.selectedSymbol,
+                    activeTimeframeLabel = uiState.selectedTimeframe.label,
+                    activeRegime = activeRegime
+                )
+            }
         }
     }
 }

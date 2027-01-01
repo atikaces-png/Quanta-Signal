@@ -53,6 +53,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
 import com.example.data.formatTimeLabel
+import com.example.engine.MarketRegime
+import com.example.engine.MarketRegimeEngine
 import com.example.model.NewsImpactLevel
 import com.example.model.ScannerProgress
 import com.example.model.SignalScanRecord
@@ -74,6 +76,8 @@ import java.util.Locale
 
 private enum class HistoryFilter(val label: String) {
     ALL("All"),
+    TRENDING("Trending"),
+    RANGING("Ranging"),
     QUALIFIED_90("90%+ Pass"),
     BUY_ONLY("BUY"),
     SELL_ONLY("SELL")
@@ -101,9 +105,15 @@ fun SignalsScannerScreen(
         if (selectedTfFilter == null) Timeframe.signalTimeframes else listOf(selectedTfFilter!!)
     }
 
+    val activeRegimeSnapshot = remember(uiState.candles) {
+        MarketRegimeEngine.detectFromCandles(uiState.candles)
+    }
+
     val filteredHistory = remember(signalHistory, historyFilter) {
         when (historyFilter) {
             HistoryFilter.ALL -> signalHistory
+            HistoryFilter.TRENDING -> signalHistory.filter { MarketRegimeEngine.classifyFromScanRecord(it) == MarketRegime.TRENDING }
+            HistoryFilter.RANGING -> signalHistory.filter { MarketRegimeEngine.classifyFromScanRecord(it) == MarketRegime.RANGING }
             HistoryFilter.QUALIFIED_90 -> signalHistory.filter { it.qualified90Pct }
             HistoryFilter.BUY_ONLY -> signalHistory.filter { it.signal == "BUY" }
             HistoryFilter.SELL_ONLY -> signalHistory.filter { it.signal == "SELL" }
@@ -380,8 +390,55 @@ fun SignalsScannerScreen(
                 }
             }
             item {
+                if (activeRegimeSnapshot != null) {
+                    val regColor = when (activeRegimeSnapshot.regime) {
+                        MarketRegime.TRENDING -> SignalEmerald
+                        MarketRegime.RANGING -> QuantGold
+                        MarketRegime.TRANSITION -> SignalCyan
+                    }
+                    Surface(
+                        color = ObsidianCard,
+                        shape = RoundedCornerShape(14.dp),
+                        border = BorderStroke(1.dp, regColor.copy(alpha = 0.45f)),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(bottom = 10.dp)
+                            .testTag("signals_live_regime_card")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(12.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${uiState.selectedSymbol} (${uiState.selectedTimeframe.label}) • ${activeRegimeSnapshot.regime.label}",
+                                    style = MaterialTheme.typography.labelLarge,
+                                    color = regColor,
+                                    fontWeight = FontWeight.Bold
+                                )
+                                Text(
+                                    text = "ADX ${String.format(Locale.US, "%.0f", activeRegimeSnapshot.adx)} • ER ${String.format(Locale.US, "%.2f", activeRegimeSnapshot.efficiencyRatio)}",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFeatureSettings = "tnum"),
+                                    color = TextMuted
+                                )
+                            }
+                            Text(
+                                text = "${activeRegimeSnapshot.favoredEnginesHint} — ${activeRegimeSnapshot.summary}",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
                 SignalResultGraphicalCard(
                     record = displayedRecord,
+                    regime = if (displayedRecord.symbol == uiState.selectedSymbol && displayedRecord.timeframe == uiState.selectedTimeframe.label) {
+                        activeRegimeSnapshot?.regime
+                    } else null,
                     onExecutePaperSignal = onExecuteSignalOrder
                 )
             }
@@ -526,6 +583,15 @@ fun SignalsScannerScreen(
                                 }
                                 Surface(color = sigColor.copy(alpha = 0.16f), shape = RoundedCornerShape(6.dp)) {
                                     Text(rec.signal, style = MaterialTheme.typography.labelSmall, color = sigColor, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp))
+                                }
+                                val rowRegime = MarketRegimeEngine.classifyFromScanRecord(rec)
+                                val rowRegColor = when (rowRegime) {
+                                    MarketRegime.TRENDING -> SignalEmerald
+                                    MarketRegime.RANGING -> QuantGold
+                                    MarketRegime.TRANSITION -> SignalCyan
+                                }
+                                Surface(color = rowRegColor.copy(alpha = 0.14f), shape = RoundedCornerShape(6.dp)) {
+                                    Text(rowRegime.shortLabel, style = MaterialTheme.typography.labelSmall, color = rowRegColor, fontWeight = FontWeight.Bold, modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp))
                                 }
                                 if (rec.qualified90Pct) {
                                     Icon(Icons.Filled.CheckCircle, contentDescription = "90% Qualified", tint = SignalEmerald, modifier = Modifier.size(14.dp))

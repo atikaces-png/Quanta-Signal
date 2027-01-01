@@ -200,6 +200,8 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
     val priceAlerts by viewModel.priceAlerts.collectAsStateWithLifecycle()
     val alertHistory by viewModel.alertHistory.collectAsStateWithLifecycle()
     val favoriteSymbols by viewModel.favoriteSymbols.collectAsStateWithLifecycle()
+    val guardrailSettings by viewModel.guardrailSettings.collectAsStateWithLifecycle()
+    val dailyGuardrailStatus by viewModel.dailyGuardrailStatus.collectAsStateWithLifecycle()
 
     var showAboutDialog by remember { mutableStateOf(false) }
 
@@ -464,6 +466,9 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                     onToggleSignals = viewModel::toggleSignalsOverlay,
                                     onToggleKillzones = viewModel::toggleKillzonesOverlay,
                                     onToggleAsianRange = viewModel::toggleAsianRangeOverlay,
+                                    onToggleKeyLevels = viewModel::toggleKeyLevelsOverlay,
+                                    onOpenRiskTab = { navigateToTab(TerminalTab.RISK) },
+                                    guardrailStatus = dailyGuardrailStatus,
                                     onRefreshNews = { viewModel.refreshForexFactoryNews(forceRefresh = true) },
                                     onScanOrderBlocks = { allTfs -> viewModel.scanOrderBlocksUniverse(scanAllTimeframes = allTfs) },
                                     onScanOrderBlocksActivePairAllTfs = viewModel::scanOrderBlocksCurrentPairAllTimeframes,
@@ -534,7 +539,10 @@ private fun QuantSignalTerminalShell(currentUserId: String) {
                                     onCreatePriceAlert = viewModel::addPriceAlert,
                                     onTogglePriceAlert = viewModel::togglePriceAlert,
                                     onDeletePriceAlert = viewModel::deletePriceAlert,
-                                    onClearAlertHistory = viewModel::clearAlertHistory
+                                    onClearAlertHistory = viewModel::clearAlertHistory,
+                                    guardrailStatus = dailyGuardrailStatus,
+                                    guardrailSettings = guardrailSettings,
+                                    onUpdateGuardrailSettings = viewModel::updateGuardrailSettings
                                 )
                             }
                         }

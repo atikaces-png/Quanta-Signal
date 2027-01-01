@@ -155,11 +155,30 @@ class AlertsRepository(context: Context) {
         prefs.edit().putStringSet(KEY_FAVORITES, symbols.toSet()).apply()
     }
 
+    fun loadDailyGuardrailSettings(): com.example.engine.DailyGuardrailSettings {
+        return com.example.engine.DailyGuardrailSettings(
+            enabled = prefs.getBoolean(KEY_GUARDRAILS_ENABLED, true),
+            maxDailyTrades = prefs.getInt(KEY_MAX_DAILY_TRADES, 8).coerceIn(1, 50),
+            maxOpenPositions = prefs.getInt(KEY_MAX_OPEN_POSITIONS, 5).coerceIn(1, 25)
+        )
+    }
+
+    fun saveDailyGuardrailSettings(settings: com.example.engine.DailyGuardrailSettings) {
+        prefs.edit()
+            .putBoolean(KEY_GUARDRAILS_ENABLED, settings.enabled)
+            .putInt(KEY_MAX_DAILY_TRADES, settings.maxDailyTrades.coerceIn(1, 50))
+            .putInt(KEY_MAX_OPEN_POSITIONS, settings.maxOpenPositions.coerceIn(1, 25))
+            .apply()
+    }
+
     companion object {
         private const val PREFS_NAME = "quantsignal_alerts_store"
         private const val KEY_PRICE_ALERTS = "custom_price_alerts_json"
         private const val KEY_ALERT_HISTORY = "alert_history_json"
         private const val KEY_FAVORITES = "favorite_symbols_set"
+        private const val KEY_GUARDRAILS_ENABLED = "guardrails_enabled"
+        private const val KEY_MAX_DAILY_TRADES = "guardrails_max_daily_trades"
+        private const val KEY_MAX_OPEN_POSITIONS = "guardrails_max_open_positions"
         private const val MAX_PRICE_ALERTS = 50
         private const val MAX_HISTORY_ITEMS = 100
         val DEFAULT_FAVORITES: Set<String> = linkedSetOf(

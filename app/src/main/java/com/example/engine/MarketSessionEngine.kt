@@ -88,6 +88,18 @@ data class AsianRangeLevel(
     val lowSwept: Boolean
 )
 
+data class KeyLiquidityLevels(
+    val pdh: Double?,
+    val pdl: Double?,
+    val pdhSwept: Boolean = false,
+    val pdlSwept: Boolean = false,
+    val pwh: Double?,
+    val pwl: Double?,
+    val pwhSwept: Boolean = false,
+    val pwlSwept: Boolean = false,
+    val dailyLabel: String = ""
+)
+
 object MarketSessionEngine {
 
     private val utcZone: TimeZone = TimeZone.getTimeZone("UTC")
@@ -258,6 +270,96 @@ object MarketSessionEngine {
             endLocalIndex = asianSpan.endLocalIndex,
             highSwept = highSwept,
             lowSwept = lowSwept
+        )
+    }
+
+    fun computeKeyLiquidityLevels(
+        dailyCandles: List<Candle>,
+        livePrice: Double = 0.0,
+        intradayCandles: List<Candle> = emptyList()
+    ): KeyLiquidityLevels? {
+        if (dailyCandles.size < 2) return null
+
+        val sorted = dailyCandles.sortedBy { it.timestampMs }
+        val latest = sorted.last()
+        val prevDay = sorted[sorted.lastIndex - 1]
+        val dayFmt = SimpleDateFormat("MMM d", Locale.US).apply { timeZone = utcZone }
+
+        val calToday = Calendar.getInstance(utcZone).apply {
+            timeInMillis = latest.timestampMs
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val todayStartMs = calToday.timeInMillis
+
+        // Compute Monday 00:00 UTC start of the current week
+        val calWeek = Calendar.getInstance(utcZone).apply {
+            timeInMillis = latest.timestampMs
+            firstDayOfWeek = Calendar.MONDAY
+            set(Calendar.DAY_OF_WEEK, Calendar.MONDAY)
+            set(Calendar.HOUR_OF_DAY, 0)
+            set(Calendar.MINUTE, 0)
+            set(Calendar.SECOND, 0)
+            set(Calendar.MILLISECOND, 0)
+        }
+        val currentWeekStartMs = calWeek.timeInMillis
+        val prevWeekStartMs = currentWeekStartMs - 7L * 24L * 60L * 60L * 1000L
+
+        val prevWeekBars = sorted.filter { it.timestampMs in prevWeekStartMs until currentWeekStartMs }
+        val pwh = prevWeekBars.maxOfOrNull { it.high }
+        val pwl = prevWeekBars.minOfOrNull { it.low }
+
+        val todayBars = intradayCandles.filter { it.timestampMs >= todayStartMs }
+        val todayHigh = maxOf(
+            latest.high,
+            todayBars.maxOfOrNull { it.high } ?: Double.NEGATIVE_INFINITY,
+            if (livePrice > 0.0) livePrice else Double.NEGATIVE_INFINITY
+        )
+        val todayLow = minOf(
+            latest.low,
+            todayBars.minOfOrNull { it.low } ?: Double.POSITIVE_INFINITY,
+            if (livePrice > 0.0) livePrice else Double.POSITIVE_INFINITY
+        )
+
+        val currentWeekBars = sorted.filter { it.timestampMs >= currentWeekStartMs }
+        val weekHigh = maxOf(
+            currentWeekBars.maxOfOrNull { it.high } ?: Double.NEGATIVE_INFINITY,
+            todayHigh
+        )
+        val weekLow = minOf(
+            currentWeekBars.minOfOrNull { it.low } ?: Double.POSITIVE_INFINITY,
+            todayLow
+        )
+
+        val pdh = prevDay.high.takeIf { it.isFinite() && it > 0.0 }
+        val pdl = prevDay.low.takeIf { it.isFinite() && it > 0.0 }
+        val validPwh = pwh?.takeIf { it.isFinite() && it > 0.0 }
+        val validPwl = pwl?.takeIf { it.isFinite() && it > 0.0 }
+
+        if (pdh == null && pdl == null && validPwh == null && validPwl == null) return null
+
+        return KeyLiquidityLevels(
+            pdh = pdh,
+            pdl = pdl,
+            pdhSwept = pdh != null && todayHigh > pdh,
+            pdlSwept = pdl != null && todayLow < pdl,
+            pwh = validPwh,
+            pwl = validPwl,
+            pwhSwept = validPwh != null && weekHigh > validPwh,
+            pwlSwept = validPwl != null && weekLow < validPwl,
+            dailyLabel = dayFmt.format(Date(prevDay.timestampMs))
+        )
+    }
+
+    fun refreshKeyLevelSweeps(levels: KeyLiquidityLevels, livePrice: Double): KeyLiquidityLevels {
+        if (livePrice <= 0.0) return levels
+        return levels.copy(
+            pdhSwept = levels.pdhSwept || (levels.pdh != null && livePrice > levels.pdh),
+            pdlSwept = levels.pdlSwept || (levels.pdl != null && livePrice < levels.pdl),
+            pwhSwept = levels.pwhSwept || (levels.pwh != null && livePrice > levels.pwh),
+            pwlSwept = levels.pwlSwept || (levels.pwl != null && livePrice < levels.pwl)
         )
     }
 

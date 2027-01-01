@@ -49,6 +49,8 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.example.data.MarketCatalog
+import com.example.engine.MarketRegime
+import com.example.engine.MarketRegimeEngine
 import com.example.model.SignalScanRecord
 import com.example.ui.theme.BearishCrimson
 import com.example.ui.theme.JetBrainsMonoFontFamily
@@ -66,8 +68,10 @@ import java.util.Locale
 fun SignalResultGraphicalCard(
     record: SignalScanRecord,
     onExecutePaperSignal: (SignalScanRecord) -> Unit,
+    regime: MarketRegime? = null,
     modifier: Modifier = Modifier
 ) {
+    val activeRegime = regime ?: MarketRegimeEngine.classifyFromScanRecord(record)
     var showSkillBreakdown by remember(record.symbol, record.timeframe) { mutableStateOf(true) }
     val spec = MarketCatalog.find(record.symbol)
     val signalColor = when (record.signal) {
@@ -356,12 +360,48 @@ fun SignalResultGraphicalCard(
 
             AnimatedVisibility(visible = showSkillBreakdown) {
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    EngineVoteBar("Nautilus Trader (EMA Structure)", record.nautilusVote)
-                    EngineVoteBar("Freqtrade (RSI + BB Reversion)", record.freqtradeVote)
-                    EngineVoteBar("Jesse AI (Donchian + Volume)", record.jesseVote)
-                    EngineVoteBar("Microsoft Qlib (Alpha158 Z-Score)", record.qlibVote)
-                    EngineVoteBar("Backtesting.py (MACD Momentum)", record.backtestingPyVote)
-                    EngineVoteBar("Day-Trader-Skill (ORB + VWAP)", record.dayTraderVote)
+                    val regimeAccent = when (activeRegime) {
+                        MarketRegime.TRENDING -> SignalEmerald
+                        MarketRegime.RANGING -> QuantGold
+                        MarketRegime.TRANSITION -> SignalCyan
+                    }
+                    Surface(
+                        color = regimeAccent.copy(alpha = 0.12f),
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(1.dp, regimeAccent.copy(alpha = 0.38f)),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Row(
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "REGIME: ${activeRegime.label}",
+                                style = MaterialTheme.typography.labelSmall.copy(
+                                    fontFamily = JetBrainsMonoFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = regimeAccent
+                            )
+                            Text(
+                                text = "Favor: ${activeRegime.favoredFamily}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                    }
+
+                    val fitTrend = activeRegime == MarketRegime.TRENDING
+                    val fitRev = activeRegime == MarketRegime.RANGING
+                    val fitHybrid = activeRegime == MarketRegime.TRANSITION
+
+                    EngineVoteBar("Nautilus Trader (EMA Structure)", record.nautilusVote, isRegimeFit = fitTrend)
+                    EngineVoteBar("Freqtrade (RSI + BB • Contrarian)", record.freqtradeVote, isRegimeFit = fitRev, fitColor = QuantGold)
+                    EngineVoteBar("Jesse AI (Donchian + Volume)", record.jesseVote, isRegimeFit = fitTrend)
+                    EngineVoteBar("Microsoft Qlib (Alpha158 Z-Score)", record.qlibVote, isRegimeFit = fitHybrid, fitColor = SignalCyan)
+                    EngineVoteBar("Backtesting.py (MACD Momentum)", record.backtestingPyVote, isRegimeFit = fitTrend)
+                    EngineVoteBar("Day-Trader-Skill (ORB + VWAP)", record.dayTraderVote, isRegimeFit = fitHybrid, fitColor = SignalCyan)
                     EngineVoteBar("TradingAgents (Bull vs Bear Debate)", record.tradingAgentsVote)
                     EngineVoteBar("HKUDS/AI-Trader (Peer-Review Ensemble)", record.aiTraderVote)
                     EngineVoteBar("raidastauras/Trading-Bot (Cost-Gated ML)", record.tradingBotVote)
@@ -436,7 +476,12 @@ fun SignalResultGraphicalCard(
 }
 
 @Composable
-private fun EngineVoteBar(label: String, vote: String) {
+private fun EngineVoteBar(
+    label: String,
+    vote: String,
+    isRegimeFit: Boolean = false,
+    fitColor: androidx.compose.ui.graphics.Color = SignalEmerald
+) {
     val color = when (vote) {
         "BUY" -> SignalEmerald
         "SELL" -> BearishCrimson
@@ -452,11 +497,36 @@ private fun EngineVoteBar(label: String, vote: String) {
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.bodySmall,
-                color = MaterialTheme.colorScheme.onSurface
-            )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                Text(
+                    text = label,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (isRegimeFit) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    fontWeight = if (isRegimeFit) FontWeight.SemiBold else FontWeight.Normal,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                if (isRegimeFit) {
+                    Surface(
+                        color = fitColor.copy(alpha = 0.18f),
+                        shape = RoundedCornerShape(4.dp)
+                    ) {
+                        Text(
+                            text = "FIT",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = fitColor,
+                            modifier = Modifier.padding(horizontal = 4.dp, vertical = 1.dp)
+                        )
+                    }
+                }
+            }
             Surface(
                 color = color.copy(alpha = 0.16f),
                 shape = RoundedCornerShape(6.dp)

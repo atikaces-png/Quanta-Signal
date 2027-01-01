@@ -8,6 +8,11 @@ import com.example.data.ForexFactoryRepository
 import com.example.data.MarketCatalog
 import com.example.data.MarketDataRepository
 import com.example.data.TradingFirestoreRepository
+import com.example.engine.DailyGuardrailSettings
+import com.example.engine.DailyGuardrailStatus
+import com.example.engine.DailyRiskGuardrailEngine
+import com.example.engine.KeyLiquidityLevels
+import com.example.engine.MarketSessionEngine
 import com.example.engine.OrderBlockEngine
 import com.example.engine.QuantBacktestEngine
 import com.example.engine.RiskAnalyticsEngine
@@ -111,6 +116,8 @@ data class TerminalUiState(
     val showSignalsOverlay: Boolean = true,
     val showKillzonesOverlay: Boolean = true,
     val showAsianRangeOverlay: Boolean = true,
+    val showKeyLevelsOverlay: Boolean = true,
+    val keyLiquidityLevels: KeyLiquidityLevels? = null,
     val orderBlockSnapshot: OrderBlockSnapshot? = null,
     val htfObSnapshots: Map<Timeframe, OrderBlockSnapshot> = emptyMap(),
     val isHtfObLoading: Boolean = false,
@@ -180,6 +187,11 @@ class TradingViewModel(
         alertsRepository?.loadFavoriteSymbols() ?: AlertsRepository.DEFAULT_FAVORITES
     )
     val favoriteSymbols: StateFlow<Set<String>> = _favoriteSymbols.asStateFlow()
+
+    private val _guardrailSettings = MutableStateFlow(
+        alertsRepository?.loadDailyGuardrailSettings() ?: DailyGuardrailSettings()
+    )
+    val guardrailSettings: StateFlow<DailyGuardrailSettings> = _guardrailSettings.asStateFlow()
 
     private val lastBotAlertKeyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
     private val lastSmcAlertKeyMs = java.util.concurrent.ConcurrentHashMap<String, Long>()
@@ -260,6 +272,26 @@ class TradingViewModel(
         viewModelScope,
         SharingStarted.WhileSubscribed(5000L),
         PortfolioRiskMetrics()
+    )
+
+    val dailyGuardrailStatus: StateFlow<DailyGuardrailStatus> = combine(
+        accountState,
+        riskMetricsState,
+        positionsState,
+        ordersState,
+        guardrailSettings
+    ) { account, metrics, positions, orders, settings ->
+        DailyRiskGuardrailEngine.evaluate(
+            account = account,
+            riskMetrics = metrics,
+            positions = positions,
+            orders = orders,
+            settings = settings
+        )
+    }.stateIn(
+        viewModelScope,
+        SharingStarted.WhileSubscribed(5000L),
+        DailyGuardrailStatus()
     )
 
     private var tickerStreamJob: Job? = null
@@ -346,6 +378,19 @@ class TradingViewModel(
 
     fun toggleAsianRangeOverlay() {
         _uiState.update { it.copy(showAsianRangeOverlay = !it.showAsianRangeOverlay) }
+    }
+
+    fun toggleKeyLevelsOverlay() {
+        _uiState.update { it.copy(showKeyLevelsOverlay = !it.showKeyLevelsOverlay) }
+    }
+
+    fun updateGuardrailSettings(settings: DailyGuardrailSettings) {
+        val sanitized = settings.copy(
+            maxDailyTrades = settings.maxDailyTrades.coerceIn(1, 50),
+            maxOpenPositions = settings.maxOpenPositions.coerceIn(1, 25)
+        )
+        _guardrailSettings.value = sanitized
+        alertsRepository?.saveDailyGuardrailSettings(sanitized)
     }
 
     fun scanOrderBlocksUniverse(
@@ -716,6 +761,7 @@ class TradingViewModel(
                 evaluateAutomatedTriggers(spec.symbol, feed.quote.price)
                 evaluateSmcAlertsForSnapshot(spec.symbol, obSnapshot)
                 fetchHtfOrderBlockBias(spec, timeframe, obSnapshot, feed.quote.price)
+                fetchKeyLiquidityLevels(spec, timeframe, feed.candles, feed.quote.price)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
@@ -770,6 +816,37 @@ class TradingViewModel(
                 throw e
             } catch (_: Exception) {
                 _uiState.update { it.copy(isHtfObLoading = false) }
+            }
+        }
+    }
+
+    private fun fetchKeyLiquidityLevels(
+        spec: InstrumentSpec,
+        activeTimeframe: Timeframe,
+        intradayCandles: List<Candle>,
+        livePrice: Double
+    ) {
+        viewModelScope.launch {
+            try {
+                val dailyCandles = if (activeTimeframe == Timeframe.D1) {
+                    intradayCandles
+                } else {
+                    marketRepo.fetchCandlesAndQuote(spec, Timeframe.D1).candles
+                }
+                val levels = MarketSessionEngine.computeKeyLiquidityLevels(
+                    dailyCandles = dailyCandles,
+                    livePrice = livePrice,
+                    intradayCandles = intradayCandles
+                )
+                _uiState.update { state ->
+                    if (state.selectedSymbol == spec.symbol) {
+                        state.copy(keyLiquidityLevels = levels)
+                    } else state
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep existing levels null if D1 history temporarily unavailable
             }
         }
     }
@@ -955,6 +1032,12 @@ class TradingViewModel(
                 state.htfObSnapshots
             }
 
+            val updatedKeyLevels = if (state.selectedSymbol == symbol && state.keyLiquidityLevels != null) {
+                MarketSessionEngine.refreshKeyLevelSweeps(state.keyLiquidityLevels, livePrice)
+            } else {
+                state.keyLiquidityLevels
+            }
+
             state.copy(
                 quotes = updatedQuotes,
                 candles = updatedCandles,
@@ -962,7 +1045,8 @@ class TradingViewModel(
                 asks = if (state.selectedSymbol == symbol) updatedSnapshot.asks else state.asks,
                 orderBookSnapshot = updatedSnapshot,
                 orderBlockSnapshot = updatedObSnapshot,
-                htfObSnapshots = updatedHtfSnapshots
+                htfObSnapshots = updatedHtfSnapshots,
+                keyLiquidityLevels = updatedKeyLevels
             )
         }
         recordLiveEquitySample()

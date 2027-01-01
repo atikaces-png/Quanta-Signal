@@ -24,7 +24,12 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Warning
+import androidx.compose.material3.Icon
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -39,6 +44,7 @@ import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
+import com.example.engine.DailyGuardrailStatus
 import com.example.engine.ExecutionCostModel
 import com.example.model.AssetClass
 import com.example.model.MarketQuote
@@ -69,6 +75,9 @@ fun OrderTicketSheet(
     initialLimitPrice: Double? = null,
     initialStopLoss: Double? = null,
     initialTakeProfit: Double? = null,
+    buyBiasPct: Int? = null,
+    sellBiasPct: Int? = null,
+    guardrailStatus: DailyGuardrailStatus? = null,
     onDismiss: () -> Unit,
     onSubmitOrder: (
         side: String,
@@ -107,6 +116,10 @@ fun OrderTicketSheet(
     val maxLev = if (quote.assetClass == AssetClass.STOCKS) 2.0 else 10.0
     var leverage by remember { mutableDoubleStateOf(1.0) }
     var selectedRiskPct by remember { mutableStateOf<Double?>(null) }
+    var overrideGuardrail by remember { mutableStateOf(false) }
+    val killSwitchActive = guardrailStatus?.killSwitchActive == true
+    val guardrailBreached = guardrailStatus?.anyBreached == true && !killSwitchActive
+    val blockedByGuardrail = killSwitchActive || (guardrailBreached && !overrideGuardrail)
 
     val effectiveEquity = accountEquity.coerceAtLeast(cashBalance).coerceAtLeast(0.0)
     val notionalUsd = notionalInput.toDoubleOrNull()?.coerceAtLeast(0.0) ?: 0.0
@@ -187,7 +200,10 @@ fun OrderTicketSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                listOf("BUY" to "BUY / LONG", "SELL" to "SELL / SHORT").forEach { (key, label) ->
+                listOf(
+                    Triple("BUY", "BUY / LONG", buyBiasPct),
+                    Triple("SELL", "SELL / SHORT", sellBiasPct)
+                ).forEach { (key, label, pct) ->
                     val selected = side == key
                     val activeColor = if (key == "BUY") SignalEmerald else BearishCrimson
                     Button(
@@ -202,7 +218,16 @@ fun OrderTicketSheet(
                             .height(48.dp)
                             .testTag("order_side_$key")
                     ) {
-                        Text(label, fontWeight = FontWeight.Bold)
+                        Text(
+                            text = if (pct != null) "$key $pct%" else label,
+                            style = MaterialTheme.typography.labelLarge.copy(
+                                fontFamily = SpaceGroteskFontFamily,
+                                fontFeatureSettings = "tnum",
+                                fontWeight = FontWeight.Bold
+                            ),
+                            maxLines = 1,
+                            softWrap = false
+                        )
                     }
                 }
             }
@@ -602,9 +627,73 @@ fun OrderTicketSheet(
                 }
             }
 
+            if (guardrailStatus != null && (killSwitchActive || guardrailBreached)) {
+                Surface(
+                    color = BearishCrimson.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(12.dp),
+                    border = BorderStroke(1.dp, BearishCrimson.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("order_guardrail_warning_banner")
+                ) {
+                    Column(
+                        modifier = Modifier.padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Warning,
+                                contentDescription = null,
+                                tint = BearishCrimson
+                            )
+                            Text(
+                                text = if (killSwitchActive) "Kill Switch Active" else "Daily Risk Guardrail Reached",
+                                style = MaterialTheme.typography.titleSmall.copy(
+                                    fontFamily = SpaceGroteskFontFamily,
+                                    fontWeight = FontWeight.Bold
+                                ),
+                                color = BearishCrimson
+                            )
+                        }
+                        guardrailStatus.reasons.forEach { reason ->
+                            Text(
+                                text = "• $reason",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurface
+                            )
+                        }
+                        if (guardrailBreached) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "Override guardrail for this order",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = QuantGold
+                                )
+                                Switch(
+                                    checked = overrideGuardrail,
+                                    onCheckedChange = { overrideGuardrail = it },
+                                    colors = SwitchDefaults.colors(
+                                        checkedThumbColor = ObsidianVoid,
+                                        checkedTrackColor = QuantGold
+                                    ),
+                                    modifier = Modifier.testTag("order_guardrail_override_switch")
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Button(
                 onClick = {
-                    if (quantity > 0.0 && !hasOrderError) {
+                    if (quantity > 0.0 && !hasOrderError && !blockedByGuardrail) {
                         onSubmitOrder(
                             side,
                             orderType,
@@ -617,9 +706,10 @@ fun OrderTicketSheet(
                         )
                     }
                 },
-                enabled = quantity > 0.0 && totalUpfrontUsd <= cashBalance && !hasOrderError,
+                enabled = quantity > 0.0 && totalUpfrontUsd <= cashBalance && !hasOrderError && !blockedByGuardrail,
                 colors = ButtonDefaults.buttonColors(
-                    containerColor = if (side == "BUY") SignalEmerald else BearishCrimson,
+                    containerColor = if (guardrailBreached && overrideGuardrail) QuantGold
+                    else if (side == "BUY") SignalEmerald else BearishCrimson,
                     contentColor = ObsidianVoid
                 ),
                 shape = RoundedCornerShape(14.dp),
